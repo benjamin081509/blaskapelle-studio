@@ -5,6 +5,13 @@ const DUR_VF = { 96: ['w', 0], 72: ['h', 1], 84: ['h', 2], 48: ['h', 0], 36: ['q
 const TRIP_VF = { 64: 'w', 32: 'h', 16: 'q', 8: '8', 4: '16', 2: '32' };
 const ACC = { '-2': 'bb', '-1': 'b', '0': '', '1': '#', '2': '##' };
 const SVGNS = 'http://www.w3.org/2000/svg';
+const ART_VF = { '>': 'a>', '^': 'a^', '-': 'a-', '.': 'a.' };
+const svgEl = (svg, tag, attrs, text) => {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  svg.appendChild(e); return e;
+};
 
 export function renderStaff(host, o) {
   const VF = window.Vex && window.Vex.Flow;
@@ -28,7 +35,8 @@ export function renderStaff(host, o) {
     cur.push({ i, w: minW[i] + extra }); used += minW[i] + extra;
   });
   if (cur.length) lines.push(cur);
-  const lineH = o.chords ? 118 : 100, top = o.chords ? 22 : 8;
+  const hasDyn = measures.some(m => m.items.some(it => it.dyn || it.hp || it.hpEnd));
+  const lineH = (o.chords ? 118 : 100) + (hasDyn ? 24 : 0), top = o.chords ? 22 : 8;
   const H = top + lines.length * lineH;
   const renderer = new VF.Renderer(host, VF.Renderer.Backends.SVG);
   renderer.resize(W, H);
@@ -93,6 +101,18 @@ export function renderStaff(host, o) {
       try {
         beams = VF.Beam.generateBeams(notes.filter((n, k) => !its[k].trip), { groups: [new VF.Fraction(o.meter.compound ? 3 : o.meter.den === 2 ? 4 : 2, 8)] });
       } catch (e) { beams = []; }
+      // Artikulation (nach den Balken, damit die Halsrichtung feststeht)
+      notes.forEach((n, k) => {
+        const art = its[k].art;
+        if (!art) return;
+        const up = n.getStemDirection && n.getStemDirection() === 1;
+        for (const c of art) {
+          if (c === 'U') { n.addModifier(new VF.Articulation('a@a').setPosition(VF.Modifier.Position.ABOVE), 0); continue; }
+          if (!its[k].p || !ART_VF[c]) continue;
+          const pos = c === '^' ? VF.Modifier.Position.ABOVE : up ? VF.Modifier.Position.BELOW : VF.Modifier.Position.ABOVE;
+          n.addModifier(new VF.Articulation(ART_VF[c]).setPosition(pos), 0);
+        }
+      });
       const fw = st.getNoteEndX() - st.getNoteStartX() - 8;
       new VF.Formatter().joinVoices([voice]).format([voice], Math.max(20, fw));
       voice.draw(ctx, st);
@@ -128,6 +148,99 @@ export function renderStaff(host, o) {
         new VF.StaveTie({ first_note: null, last_note: b.vf, first_indices: [0], last_indices: [0] }).setContext(ctx).draw();
       }
     } catch (e) { /* ignore */ }
+  }
+  // Bindebögen (Phrasierung)
+  const ext = r => {
+    const ys = r.vf.getYs(), up = r.vf.getStemDirection() === 1;
+    let topY = Math.min(...ys), botY = Math.max(...ys);
+    try { const se = r.vf.getStemExtents(); if (r.it.d < 96) { if (up) topY = Math.min(topY, se.topY); else botY = Math.max(botY, se.topY); } } catch (e) { /* ohne Hals */ }
+    return { up, head: up ? botY : topY, topY, botY, x: r.vf.getAbsoluteX() + 5 };
+  };
+  const slurSeg = (rs, x1, x2, openL, openR) => {
+    const ns = rs.filter(r => r.it.p);
+    if (!ns.length) return;
+    const ex = ns.map(ext);
+    const above = !ex.every(e => e.up);
+    const dir = above ? -1 : 1;
+    const y1 = openL ? (above ? Math.min(...ex.map(e => e.topY)) : Math.max(...ex.map(e => e.botY))) + dir * 8 : ex[0].head + dir * 7;
+    const y2 = openR ? y1 : ex[ex.length - 1].head + dir * 7;
+    const lim = above ? Math.min(...ex.map(e => e.topY)) - 6 : Math.max(...ex.map(e => e.botY)) + 6;
+    const span = Math.max(8, x2 - x1), h = Math.min(12, 3 + span * 0.06);
+    let cy = (y1 + y2) / 2 + dir * 2 * h;
+    const need = 2 * lim - (y1 + y2) / 2;
+    cy = above ? Math.min(cy, need) : Math.max(cy, need);
+    const cx = (x1 + x2) / 2;
+    svgEl(svg, 'path', { class: 'slur', d: `M${x1},${y1} Q${cx},${cy} ${x2},${y2} Q${cx},${cy + dir * 1.8} ${x1},${y1} Z` });
+  };
+  {
+    let open = -1;
+    rendered.forEach((r, k) => {
+      if (r.it.sl && r.it.p) open = k;
+      if (r.it.slEnd && open >= 0 && k > open) {
+        const seg = rendered.slice(open, k + 1);
+        const lines = [...new Set(seg.map(x => x.line))];
+        lines.forEach((ln, j) => {
+          const part = seg.filter(x => x.line === ln);
+          const first = j === 0, last = j === lines.length - 1;
+          const x1 = first ? ext(part[0]).x : part[0].st.getNoteStartX() - 4;
+          const lastSt = part[part.length - 1].st;
+          const x2 = last ? ext(part[part.length - 1]).x : lastSt.getX() + lastSt.getWidth() - 2;
+          slurSeg(part, x1, x2, !first, !last);
+        });
+        open = -1;
+      }
+    });
+  }
+  // Dynamik und Gabeln (unter dem System)
+  if (hasDyn) {
+    const lineBottom = {};
+    rendered.forEach(r => {
+      const sb = r.st.getYForLine(4) + 28;
+      let b = sb;
+      if (r.it.p) { const e = ext(r); b = Math.max(sb, e.botY + 18); }
+      lineBottom[r.line] = Math.max(lineBottom[r.line] || 0, b);
+    });
+    const dynY = ln => lineBottom[ln];
+    const dynText = {};
+    rendered.forEach((r, k) => {
+      if (!r.it.dyn) return;
+      const x = r.vf.getAbsoluteX() - 3;
+      const t = svgEl(svg, 'text', { x, y: dynY(r.line), class: 'dyn' }, r.it.dyn);
+      dynText[k] = { x, w: Math.max(12, r.it.dyn.length * 9), t };
+    });
+    let open = null;
+    const drawHairpin = (a, b, kind) => {
+      const segs = [];
+      for (let k = a; k <= b; k++) {
+        const r = rendered[k];
+        if (!segs.length || segs[segs.length - 1].line !== r.line) segs.push({ line: r.line, st0: r.st, a: k, b: k, st1: r.st });
+        else { segs[segs.length - 1].b = k; segs[segs.length - 1].st1 = r.st; }
+      }
+      const xs = segs.map((sg, j) => {
+        const ra = rendered[sg.a], rb = rendered[sg.b];
+        let x1 = j === 0 ? ra.vf.getAbsoluteX() + (dynText[sg.a] ? dynText[sg.a].w + 2 : 0) : ra.st.getNoteStartX() - 4;
+        let x2;
+        if (j === segs.length - 1) x2 = rb === ra && b !== a ? x1 + 20 : rb.vf.getAbsoluteX() - (dynText[sg.b] && b !== a ? 6 : -4);
+        else x2 = sg.st1.getX() + sg.st1.getWidth() - 4;
+        if (b === a && j === segs.length - 1) x2 = rb.vf.getAbsoluteX() + 24;
+        if (x2 < x1 + 10) x2 = x1 + 10;
+        return [x1, x2];
+      });
+      const total = xs.reduce((s, [x1, x2]) => s + (x2 - x1), 0) || 1;
+      let acc = 0;
+      segs.forEach((sg, j) => {
+        const [x1, x2] = xs[j], f0 = acc / total, f1 = (acc + x2 - x1) / total; acc += x2 - x1;
+        const h0 = 4.5 * (kind === '<' ? f0 : 1 - f0), h1 = 4.5 * (kind === '<' ? f1 : 1 - f1);
+        const y = dynY(sg.line) - 5;
+        svgEl(svg, 'path', { class: 'hairpin', d: `M${x2},${y - h1} L${x1},${y - h0} M${x1},${y + h0} L${x2},${y + h1}` });
+      });
+    };
+    rendered.forEach((r, k) => {
+      if (r.it.hpEnd && open) { drawHairpin(open.k, k, open.kind); open = null; }
+      if (r.it.dyn && open && k > open.k) { drawHairpin(open.k, k, open.kind); open = null; }
+      if (r.it.hp) open = { k, kind: r.it.hp };
+    });
+    if (open) drawHairpin(open.k, Math.min(rendered.length - 1, open.k + 1), open.kind);
   }
   // Tippflächen
   if (o.onSelect) {

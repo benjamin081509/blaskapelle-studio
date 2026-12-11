@@ -2,10 +2,17 @@
 
 Eine ganze Blaskapelle allein mit dem Flügelhorn einspielen:
 
-1. **Noten** – Flügelhorn-1-Stimme fotografieren (Erkennung durch Claude, ohne eigenen API-Schlüssel), eintippen oder als MusicXML laden.
-2. **Stimmen** – die App harmonisiert die Melodie und schreibt 2./3. Stimme, Gegenstimmen, Nachschlag, liegende Harmonie und Bass für Flügelhorn, Klarinette, Es-Klarinette, Trompete, Tenorhorn, Bariton, Horn, Posaune und Tuba. Jede Stimme gibt es im Original und „für Flügelhorn“ notiert.
-3. **Studio** – Spur wählen, mit Vorzähler, Metronom und mitlaufenden Noten aufnehmen. Tenorhorn-/Posaunen-/Tubaspuren werden automatisch eine bzw. zwei Oktaven tiefer gesetzt, Klarinetten höher.
-4. **Zusammenfügen** – Ausschnitte verschieben, kürzen, teilen, kopieren, mischen; Export als WAV, Einzelspuren (ZIP), MusicXML und Projektdatei.
+1. **Noten** – Flügelhorn-1-Stimme fotografieren (auch mehrere Seiten; Erkennung durch Claude, ohne eigenen API-Schlüssel), eintippen oder als MusicXML laden. Staccato, Tenuto, Akzente, Fermaten, Bindebögen, Dynamik (pp … ff, fp, sfz) und Crescendo/Decrescendo werden mit erkannt, angezeigt, abgespielt und lassen sich bearbeiten.
+2. **Weitere Stimmen einlesen** – z. B. 1. Tenorhorn oder 1. Trompete aus der Notenmappe fotografieren („Was ist auf den Fotos?“). Diese Stimmen werden genau übernommen, die übrigen richten sich danach (Harmonie, Melodie-Wechsel, Terzen dazu).
+3. **Stimmen** – die App harmonisiert die Melodie und schreibt die übrigen Stimmen für Flügelhorn, Klarinette, Es-Klarinette, Trompete, Tenorhorn, Bariton, Horn, Posaune und Tuba – wie in einer echten Böhmischen Besetzung:
+   - Pausiert das Flügelhorn, übernimmt das **Tenorhorn die Melodie** (aus Motiven des Stücks), das Bariton spielt die Terz/Sexte darunter; in kurzen Pausen spielt das Tenorhorn Überleitungen.
+   - Die **Trompete** spielt **Signale an den Übergängen** (alle 8 Takte, Ende eines Teils) und im lauten Schlussteil die Melodie eine Terz höher.
+   - Das **2. Flügelhorn** spielt Terzen, bewegt sich aber selbstständig, wenn die Melodie lange Töne hat.
+   - Die **Tuba** spielt **Läufe in den nächsten Grundton** an Übergängen (alle 4 bzw. 8 Takte).
+   - Dynamik und Gabeln der Hauptstimme gelten für alle Stimmen; Nachschläge sind kurz (staccato).
+   Jede Stimme gibt es im Original und „für Flügelhorn“ notiert.
+4. **Studio** – Spur wählen, mit Vorzähler, Metronom und mitlaufenden Noten aufnehmen. Tenorhorn-/Posaunen-/Tubaspuren werden automatisch eine bzw. zwei Oktaven tiefer gesetzt, Klarinetten höher.
+5. **Zusammenfügen** – Ausschnitte verschieben, kürzen, teilen, kopieren, mischen; Export als WAV, Einzelspuren (ZIP), MusicXML und Projektdatei.
 
 ## Zwei Wege, eine App
 
@@ -19,6 +26,10 @@ Eine ganze Blaskapelle allein mit dem Flügelhorn einspielen:
 In der Claude-Ansicht bringt **„Im Aufnahme-Studio öffnen“** das Stück samt Stimmen per Link ins Aufnahme-Studio. Falls der Link in einem anderen Browser landet: dort „Link kopieren“ und im Aufnahme-Studio „Link aus Claude einfügen“.
 
 Das Aufnahme-Studio lässt sich als App installieren (Android/PC: Menü → „App installieren“, iPhone: Teilen → „Zum Home-Bildschirm“) und funktioniert danach auch offline.
+
+## Noten im Internet?
+
+Die App selbst kann nicht im Internet suchen und keine Aufnahmen (YouTube) anhören. Nach dem Erkennen eines Stücks zeigt sie deshalb Such-Links (Noten, YouTube) mit Titel und Komponist. Verlagsnoten sind meist urheberrechtlich geschützt – am zuverlässigsten ist es, die übrigen Stimmen aus der Notenmappe der Kapelle zu fotografieren und als „weitere Stimme“ einzulesen.
 
 ## DJI Mic Mini
 

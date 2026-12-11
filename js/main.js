@@ -29,7 +29,14 @@ const st = {
 };
 const COLORS = { fluegelhorn: '#c8962e', trompete: '#d9a91f', klarinette: '#3f7cac', esklarinette: '#5a95c9', tenorhorn: '#b5652b', bariton: '#8c4a2f', horn: '#5f8a3a', eshorn: '#6f9a48', posaune: '#a83a3a', tuba: '#5b4a8a' };
 const PANS = { fluegelhorn: -0.2, trompete: 0.35, klarinette: -0.45, esklarinette: -0.55, tenorhorn: 0.15, bariton: 0.25, horn: -0.3, eshorn: -0.3, posaune: 0.45, tuba: 0 };
-const ROLE_VEL = { mel: 1, v2: 0.75, v3: 0.65, gegen: 0.7, gegen2: 0.6, bass: 0.9 };
+const ROLE_VEL = { mel: 1, v2: 0.75, v3: 0.65, gegen: 0.72, gegen2: 0.6, sig1: 0.85, sig2: 0.72, bass: 0.9, given: 0.8 };
+// Auswahl beim Fotografieren: Hauptstimme oder eine weitere Stimme
+const OCR_KINDS = [['main', 'Meine Hauptstimme (1. Flügelhorn)'], ['auto', 'Eine andere Stimme – Claude erkennt das Instrument'],
+  ['fluegelhorn:2', '2. Flügelhorn'], ['fluegelhorn:3', '3. Flügelhorn'], ['tenorhorn:1', '1. Tenorhorn'], ['tenorhorn:2', '2. Tenorhorn'], ['bariton:1', 'Bariton'],
+  ['trompete:1', '1. Trompete'], ['trompete:2', '2. Trompete'], ['trompete:3', '3. Trompete'], ['klarinette:1', '1. Klarinette'], ['klarinette:2', '2. Klarinette'], ['esklarinette:1', 'Es-Klarinette'],
+  ['horn:1', 'Horn in F'], ['eshorn:1', 'Es-Horn'], ['posaune:1', '1. Posaune'], ['posaune:2', '2. Posaune'], ['tuba:1', 'Tuba / Bass']];
+const TP_LABEL = { b: 'in B', c: 'in C (klingend)', es: 'in Es', f: 'in F' };
+const extraName = (inst, no) => { const n = A.INSTR[inst].name; return ['bariton', 'esklarinette', 'tuba', 'horn', 'eshorn'].includes(inst) && no <= 1 ? n : `${no || 1}. ${n}`; };
 
 const meter = () => M.meterInfo(P.score.num, P.score.den);
 const spt = () => M.secPerTick(P.score.tempo, meter());
@@ -84,14 +91,14 @@ function setSaved(t) { const e = $('#saveState'); if (e) e.textContent = t; }
 function blankProject(name) {
   return {
     v: 1, id: S.uid('pr'), name, created: Date.now(), updated: Date.now(),
-    score: { title: name, keyFifths: 0, mode: 'major', num: 4, den: 4, tempo: 100, pickup: 0, notes: [] },
+    score: { title: name, composer: '', keyFifths: 0, mode: 'major', num: 4, den: 4, tempo: 100, pickup: 0, notes: [], extra: [] },
     arr: { preset: 'boehmisch', style: 'polka', chordRate: 'auto', chordOverrides: {}, parts: A.newParts('boehmisch') },
     tracks: [], sources: {}, mix: { master: 0.9, reverb: 0.25 }, ui: {},
   };
 }
 function demoProject() {
   const p = blankProject(M.DEMO.title);
-  Object.assign(p.score, { title: M.DEMO.title, keyFifths: M.DEMO.keyFifths, mode: M.DEMO.mode, num: M.DEMO.num, den: M.DEMO.den, tempo: M.DEMO.tempo, pickup: M.DEMO.pickup, notes: M.parseNotes(M.DEMO.text).notes.map(n => ({ p: n.p, d: n.d, tie: n.tie })) });
+  Object.assign(p.score, { title: M.DEMO.title, keyFifths: M.DEMO.keyFifths, mode: M.DEMO.mode, num: M.DEMO.num, den: M.DEMO.den, tempo: M.DEMO.tempo, pickup: M.DEMO.pickup, notes: M.parseNotes(M.DEMO.text).notes.map(M.cleanNote) });
   p.arr.parts = A.newParts('klein'); p.arr.preset = 'klein';
   const r = A.arrange(p.score, p.arr, fRange());
   p.tracks = r.parts.map(pt => trackForPart(pt));
@@ -178,6 +185,7 @@ function recalc() {
 async function openProject(p) {
   stopAll();
   P = p; P.ui = P.ui || {}; P.mix = P.mix || { master: 0.9, reverb: 0.25 }; P.sources = P.sources || {};
+  P.score.extra = P.score.extra || [];
   st.undo = []; st.redo = []; st.selNote = null; st.selClip = null; st.playhead = 0;
   st.armed = P.tracks.find(t => t.id === P.ui.armed) ? P.ui.armed : null;
   $('#projName').value = P.name;
@@ -232,11 +240,11 @@ function fillPickupSelect() {
 }
 function renderNoten() {
   const s = P.score;
-  $('#nTitle').value = s.title || '';
+  $('#nTitle').value = s.title || ''; $('#nComposer').value = s.composer || '';
   $('#nMode').value = s.mode; fillKeySelect();
   $('#nTime').value = `${s.num}/${s.den}`; $('#nTempo').value = s.tempo; fillPickupSelect();
   if (document.activeElement !== $('#nText')) $('#nText').value = M.notesToText(s.notes, meter(), s.pickup);
-  drawMelody(); renderEditBar(); renderOcr();
+  drawMelody(); renderEditBar(); renderOcr(); renderExtras(); renderResearch();
 }
 function drawMelody() {
   const ev = M.toEvents(P.score.notes), r = fRange();
@@ -265,12 +273,55 @@ function renderEditBar() {
   $('#editBar').classList.toggle('nosel', !n);
   if (!n) { $('#selInfo').textContent = 'Note antippen zum Bearbeiten'; return; }
   const q = durParts(n.d);
-  $('#selInfo').textContent = `${st.selNote + 1}. ${n.p ? M.deName(n.p) : 'Pause'} · ${q.dots ? 'punktierte ' : ''}${DNAME[q.base]}${q.trip ? ' (Triole)' : ''}${n.tie ? ' · gebunden' : ''}`;
-  $$('#editBar [data-ed^="d"]').forEach(b => b.classList.toggle('on', b.dataset.ed !== 'del' && b.dataset.ed !== 'dot' && 96 / +b.dataset.ed.slice(1) === q.base));
+  $('#selInfo').textContent = `${st.selNote + 1}. ${n.p ? M.deName(n.p) : 'Pause'} · ${q.dots ? 'punktierte ' : ''}${DNAME[q.base]}${q.trip ? ' (Triole)' : ''}${n.tie ? ' · gebunden' : ''}${markText(n)}`;
+  $$('#editBar [data-ed]').filter(b => /^d\d+$/.test(b.dataset.ed)).forEach(b => b.classList.toggle('on', 96 / +b.dataset.ed.slice(1) === q.base));
+  for (const c of '.->^U') $(`#editBar [data-ed="art${c}"]`).classList.toggle('on', (n.art || '').includes(c));
+  $('#editBar [data-ed="sl"]').classList.toggle('on', !!n.sl);
+  $('#editBar [data-ed="slEnd"]').classList.toggle('on', !!n.slEnd);
+  $('#editBar [data-ed="dyn"]').classList.toggle('on', !!(n.dyn || n.hp || n.hpEnd));
   $('#editBar [data-ed="dot"]').classList.toggle('on', q.dots > 0);
   $('#editBar [data-ed="trip"]').classList.toggle('on', q.trip);
   $('#editBar [data-ed="tie"]').classList.toggle('on', !!n.tie);
   $('#editBar [data-ed="rest"]').classList.toggle('on', !n.p);
+}
+const ART_NAME = { '.': 'Staccato', '-': 'Tenuto', '>': 'Akzent', '^': 'Marcato', 'U': 'Fermate' };
+function markText(n) {
+  const t = [];
+  if (n.dyn) t.push(n.dyn);
+  if (n.hp) t.push(n.hp === '<' ? 'Crescendo ab hier' : 'Decrescendo ab hier');
+  if (n.hpEnd) t.push('Gabel endet');
+  for (const c of n.art || '') t.push(ART_NAME[c]);
+  if (n.sl) t.push('Bogen beginnt');
+  if (n.slEnd) t.push('Bogen endet');
+  return t.length ? ' · ' + t.join(' · ') : '';
+}
+async function dynDialog(i) {
+  const n = P.score.notes[i]; if (!n) return;
+  const DY = ['pp', 'p', 'mp', 'mf', 'f', 'ff', 'fp', 'sfz'];
+  await dialog({
+    title: 'Lautstärke & Gabeln',
+    html: `<p class="small muted">Gilt ab dieser Note (${esc(n.p ? M.deName(n.p) : 'Pause')}). Die anderen Stimmen übernehmen die Lautstärke automatisch.</p>
+      <div class="dyngrid">${DY.map(d => `<button class="btn${n.dyn === d ? ' on' : ''}" data-dy="${d}"><i>${d}</i></button>`).join('')}<button class="btn ghost" data-dy="">ohne</button></div>
+      <div class="dyngrid wide">
+        <button class="btn${n.hp === '<' ? ' on' : ''}" data-hp="<">Crescendo beginnt &lt;</button>
+        <button class="btn${n.hp === '>' ? ' on' : ''}" data-hp=">">Decrescendo beginnt &gt;</button>
+        <button class="btn${n.hpEnd ? ' on' : ''}" data-hp="end">Gabel endet hier</button>
+        <button class="btn ghost" data-hp="">keine Gabel</button>
+      </div>`,
+    actions: [{ label: 'Fertig', value: true, primary: true }],
+    onOpen: (w, close) => w.querySelector('.dlg-body').addEventListener('click', e => {
+      const b = e.target.closest('[data-dy],[data-hp]'); if (!b) return;
+      pushUndo();
+      if (b.dataset.dy != null) { if (b.dataset.dy) n.dyn = b.dataset.dy; else delete n.dyn; }
+      else {
+        const h = b.dataset.hp;
+        if (h === '<' || h === '>') { if (n.hp === h) delete n.hp; else n.hp = h; }
+        else if (h === 'end') { if (n.hpEnd) delete n.hpEnd; else n.hpEnd = true; }
+        else { delete n.hp; delete n.hpEnd; }
+      }
+      afterScoreEdit(); close(true);
+    }),
+  });
 }
 function afterScoreEdit() {
   recalc(); $('#nText').value = M.notesToText(P.score.notes, meter(), P.score.pickup);
@@ -286,6 +337,7 @@ function editNote(act) {
   }
   if (i == null || !notes[i]) return;
   if (act === 'prev' || act === 'next') { st.selNote = clamp(i + (act === 'next' ? 1 : -1), 0, notes.length - 1); drawMelody(); renderEditBar(); return; }
+  if (act === 'dyn') { dynDialog(i); return; }
   pushUndo();
   const n = notes[i], kf = P.score.keyFifths;
   switch (act) {
@@ -300,8 +352,16 @@ function editNote(act) {
     case 'rest': if (n.p) { n.lp = n.p; n.p = null; n.tie = false; } else { n.p = n.lp || { s: 35, a: 0 }; delete n.lp; } break;
     case 'tie': n.tie = !n.tie && !!n.p; break;
     case 'del': notes.splice(i, 1); st.selNote = notes.length ? Math.min(i, notes.length - 1) : null; break;
-    case 'ins': notes.splice(i + 1, 0, JSON.parse(JSON.stringify(n))); st.selNote = i + 1; break;
-    default: if (/^d\d+$/.test(act)) { const q = durParts(n.d), d = makeDur(96 / +act.slice(1), q.dots, q.trip); if (d === Math.round(d)) n.d = d; }
+    case 'ins': { const c = M.cleanNote(n); for (const k of ['dyn', 'hp', 'hpEnd', 'sl', 'slEnd']) delete c[k]; notes.splice(i + 1, 0, c); st.selNote = i + 1; break; }
+    case 'sl': if (n.sl) delete n.sl; else if (n.p) n.sl = true; break;
+    case 'slEnd': if (n.slEnd) delete n.slEnd; else n.slEnd = true; break;
+    default: if (act.startsWith('art')) {
+      const c = act[3]; let a = n.art || '';
+      if (a.includes(c)) a = a.replace(c, '');
+      else { a += c; if (c === '>') a = a.replace('^', ''); if (c === '^') a = a.replace('>', ''); }
+      a = [...a].sort((x, y) => '>^-.U'.indexOf(x) - '>^-.U'.indexOf(y)).join('');
+      if (a) n.art = a; else delete n.art;
+    } else if (/^d\d+$/.test(act)) { const q = durParts(n.d), d = makeDur(96 / +act.slice(1), q.dots, q.trip); if (d === Math.round(d)) n.d = d; }
   }
   afterScoreEdit();
   if (n.p && ['up', 'down', 'sharp', 'flat', 'natural', 'octup', 'octdown', 'rest'].includes(act)) previewNote(n.p);
@@ -319,7 +379,7 @@ function onTextInput() {
     if (r.errors.length) { err.textContent = r.errors.slice(0, 4).join(' · '); err.hidden = false; return; }
     err.hidden = true;
     if (!textUndo) { pushUndo(); textUndo = true; }
-    P.score.notes = r.notes.map(n => ({ p: n.p, d: n.d, tie: n.tie }));
+    P.score.notes = r.notes.map(M.cleanNote);
     st.selNote = null; recalc(); drawMelody(); renderEditBar(); dirty();
   }, 450);
 }
@@ -343,9 +403,17 @@ async function changeKey(newF) {
 
 // Notenerkennung
 function renderOcr() {
-  const box = $('#ocrThumbs');
-  box.innerHTML = st.ocrImages.map((b, i) => `<figure><img alt="Notenbild ${i + 1}" src="${b.url}"><button class="x" data-ocrdel="${i}" aria-label="Bild entfernen">×</button></figure>`).join('');
-  $('#ocrRun').hidden = !st.ocrImages.length;
+  const box = $('#ocrThumbs'), n = st.ocrImages.length;
+  box.innerHTML = st.ocrImages.map((b, i) => `<figure><img alt="Seite ${i + 1}" src="${b.url}"><figcaption>S. ${i + 1}</figcaption>${i ? `<button class="mv" data-ocrmv="${i}" aria-label="Seite ${i + 1} nach vorne">◀</button>` : ''}<button class="x" data-ocrdel="${i}" aria-label="Bild entfernen">×</button></figure>`).join('');
+  const kind = st.ocrKind || 'main';
+  const ks = $('#ocrKind');
+  if (!ks.options.length) ks.innerHTML = OCR_KINDS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
+  ks.value = kind;
+  $('#ocrRun').hidden = !n;
+  $('#ocrRun').textContent = n > 1 ? `${n} Seiten erkennen` : 'Noten erkennen';
+  $('#ocrKindHint').textContent = !n ? '' : kind === 'main'
+    ? 'Aus der Hauptstimme entwickelt die App alle anderen Stimmen.'
+    : (P.score.notes.some(x => x.p) ? 'Diese Stimme wird so übernommen, wie sie dasteht. Die übrigen Stimmen passen sich daran an.' : 'Tipp: Lies zuerst die Hauptstimme (1. Flügelhorn) ein. Weitere Stimmen richten sich nach ihr.');
   const art = st.caps.inArtifact;
   $('#ocrClaude').hidden = !art; $('#ocrLink').hidden = art;
   $('#ocrHint').textContent = st.caps.sample ? 'Die Erkennung macht Claude – ohne eigenen Schlüssel.'
@@ -358,42 +426,165 @@ async function addOcrFiles(files) {
   }
   renderOcr();
 }
+const barsOf = (notes, met, pickup) => Math.round((notes.reduce((s, n) => s + n.d, 0) - pickup) / met.barT);
 async function runOcr() {
   if (!st.ocrImages.length) return;
   const status = $('#ocrStatus'); status.hidden = false;
   const btn = $('#ocrRun'); btn.disabled = true;
+  const kind = st.ocrKind || 'main';
   try {
     let sample = st.caps.sample;
     if (sample && sample.limits) { try { const l = await sample.limits(); if (!l.images) sample = null; } catch (e) { /* ignore */ } }
     if (!sample) throw new Error('Die Notenerkennung ist gerade nicht verfügbar.');
-    const r = await recognize(st.ocrImages, { sample, onStatus: t => { status.textContent = t; } });
-    const parsed = M.parseNotes(r.text);
-    const met = M.meterInfo(r.num, r.den);
-    const bad = M.checkBars(parsed.notes, met, r.pickup);
-    const bars = Math.round((parsed.notes.reduce((s, n) => s + n.d, 0) - r.pickup) / met.barT);
+    const hint = kind.includes(':') ? OCR_KINDS.find(k => k[0] === kind)[1] : '';
+    const r = await recognize(st.ocrImages, { sample, kind: kind === 'main' ? 'main' : 'extra', hint, onStatus: t => { status.textContent = t; } });
     status.hidden = true;
-    const ok = await dialog({
-      title: 'Noten erkannt', wide: true,
-      html: `<dl class="kv"><dt>Titel</dt><dd>${esc(r.title || '–')}</dd><dt>Tonart (notiert)</dt><dd>${esc(M.keyName(r.keyFifths, r.mode === 'minor'))}-${r.mode === 'minor' ? 'Moll' : 'Dur'}</dd><dt>Takt</dt><dd>${r.num}/${r.den}${r.pickup ? ' mit Auftakt' : ''}</dd><dt>Umfang</dt><dd>${parsed.notes.length} Noten, ca. ${bars} Takte</dd></dl>
-        ${parsed.errors.length ? `<p class="warn">Nicht lesbar: ${esc(parsed.errors.slice(0, 5).join(' · '))}</p>` : ''}
-        ${bad.length ? `<p class="warn">Taktlänge stimmt nicht in Takt ${esc(bad.slice(0, 8).join(', '))} – bitte dort prüfen.</p>` : ''}
-        ${r.remarks ? `<p class="muted">Hinweis von Claude: ${esc(r.remarks)}</p>` : ''}
-        <p>Die Erkennung kann Fehler enthalten. Kontrolliere die Noten danach und tippe falsche Noten zum Korrigieren an.</p>`,
-      actions: [{ label: 'Verwerfen', value: false }, { label: 'Übernehmen', value: true, primary: true }],
-    });
-    if (ok) {
-      pushUndo();
-      Object.assign(P.score, { title: r.title || P.score.title, keyFifths: r.keyFifths, mode: r.mode, num: r.num, den: r.den, pickup: r.pickup < met.barT ? r.pickup : 0, notes: parsed.notes.map(n => ({ p: n.p, d: n.d, tie: n.tie })) });
-      if (r.tempo) P.score.tempo = r.tempo;
-      if (r.title && (P.name === 'Neues Stück' || !P.name)) { P.name = r.title; $('#projName').value = P.name; }
-      P.arr.chordOverrides = {}; st.selNote = null;
-      recalc(); renderNoten(); dirty();
-    }
+    if (kind === 'main') await acceptMain(r); else await acceptExtra(r, kind);
   } catch (e) {
     status.hidden = true;
     const msg = e && e.code === 'not_granted' ? 'Claude-Zugriff wurde nicht erlaubt.' : e && e.code === 'rate_limited' ? 'Gerade zu viele Anfragen – bitte kurz warten.' : (e && e.message) || String(e);
     dialog({ title: 'Erkennung fehlgeschlagen', html: `<p>${esc(msg)}</p>` });
   } finally { btn.disabled = false; }
+}
+function ocrChecks(parsed, met, pickup) {
+  const bad = M.checkBars(parsed.notes, met, pickup);
+  const marks = parsed.notes.filter(n => n.art || n.dyn || n.hp || n.sl).length;
+  return `${parsed.errors.length ? `<p class="warn">Nicht lesbar: ${esc(parsed.errors.slice(0, 5).join(' · '))}</p>` : ''}
+    ${bad.length ? `<p class="warn">Taktlänge stimmt nicht in Takt ${esc(bad.slice(0, 8).join(', '))} – bitte dort prüfen.</p>` : ''}
+    <p class="muted small">${marks ? `${marks} Noten mit Ausdruckszeichen (Staccato, Bögen, Dynamik …) übernommen.` : 'Keine Ausdruckszeichen erkannt – du kannst sie unten bei der Note ergänzen.'}</p>`;
+}
+async function acceptMain(r) {
+  const parsed = M.parseNotes(r.text);
+  const met = M.meterInfo(r.num, r.den);
+  const bars = barsOf(parsed.notes, met, r.pickup);
+  const instTxt = r.instrument ? extraName(r.instrument, r.partNumber || 1) + (r.transposition ? ' ' + TP_LABEL[r.transposition] : '') : '';
+  const ok = await dialog({
+    title: 'Noten erkannt', wide: true,
+    html: `<dl class="kv"><dt>Titel</dt><dd>${esc(r.title || '–')}</dd>${r.composer ? `<dt>Komponist</dt><dd>${esc(r.composer)}</dd>` : ''}${instTxt ? `<dt>Stimme</dt><dd>${esc(instTxt)}</dd>` : ''}<dt>Tonart (notiert)</dt><dd>${esc(M.keyName(r.keyFifths, r.mode === 'minor'))}-${r.mode === 'minor' ? 'Moll' : 'Dur'}</dd><dt>Takt</dt><dd>${r.num}/${r.den}${r.pickup ? ' mit Auftakt' : ''}</dd><dt>Umfang</dt><dd>${parsed.notes.length} Noten, ca. ${bars} Takte${r.pages > 1 ? ` von ${r.pages} Seiten` : ''}</dd></dl>
+      ${r.instrument && !['fluegelhorn', 'trompete', 'klarinette'].includes(r.instrument) ? `<p class="warn">Das sieht nach einer ${esc(A.INSTR[r.instrument].name)}-Stimme aus. Für die Hauptstimme wähle oben „Meine Hauptstimme“ nur bei der Melodiestimme; sonst „${esc(extraName(r.instrument, r.partNumber || 1))}“.</p>` : ''}
+      ${ocrChecks(parsed, met, r.pickup)}
+      ${r.remarks ? `<p class="muted">Hinweis von Claude: ${esc(r.remarks)}</p>` : ''}
+      <p>Die Erkennung kann Fehler enthalten. Kontrolliere die Noten danach und tippe falsche Noten zum Korrigieren an.</p>`,
+    actions: [{ label: 'Verwerfen', value: false }, { label: 'Übernehmen', value: true, primary: true }],
+  });
+  if (!ok) return;
+  pushUndo();
+  Object.assign(P.score, { title: r.title || P.score.title, composer: r.composer || P.score.composer || '', keyFifths: r.keyFifths, mode: r.mode, num: r.num, den: r.den, pickup: r.pickup < met.barT ? r.pickup : 0, notes: parsed.notes.map(M.cleanNote) });
+  if (r.tempo) P.score.tempo = r.tempo;
+  if (r.title && (P.name === 'Neues Stück' || !P.name)) { P.name = r.title; $('#projName').value = P.name; }
+  P.arr.chordOverrides = {}; st.selNote = null;
+  st.ocrImages = [];
+  recalc(); renderNoten(); dirty();
+  if (P.score.title) $('#researchCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+async function acceptExtra(r, kind) {
+  const parsed = M.parseNotes(r.text);
+  const met = meter();
+  let inst = kind.includes(':') ? kind.split(':')[0] : (r.instrument || 'tenorhorn');
+  let no = kind.includes(':') ? +kind.split(':')[1] : (r.partNumber || 1);
+  const tpDefault = r.transposition || (A.INSTR[inst].iv[1] === 0 ? 'c' : A.INSTR[inst].iv[1] === 7 ? 'f' : A.INSTR[inst].iv[1] === 9 || A.INSTR[inst].iv[1] === -3 ? 'es' : 'b');
+  const mainConcert = P.score.keyFifths - 2;
+  const bars = barsOf(parsed.notes, M.meterInfo(r.num, r.den), r.pickup);
+  const mainBars = st.arr ? st.arr.measures.length - (P.score.pickup ? 1 : 0) : 0;
+  const instOpts = Object.entries(A.INSTR).map(([k, v]) => `<option value="${k}"${k === inst ? ' selected' : ''}>${esc(v.name)}</option>`).join('');
+  const res = await dialog({
+    title: 'Weitere Stimme erkannt', wide: true,
+    html: `<div class="form">
+        <label class="fld">Instrument<select id="exInst">${instOpts}</select></label>
+        <label class="fld">Stimme<select id="exNo">${[1, 2, 3].map(k => `<option value="${k}"${k === no ? ' selected' : ''}>${k}.</option>`).join('')}</select></label>
+        <label class="fld">Notiert<select id="exTp">${Object.entries(TP_LABEL).map(([k, l]) => `<option value="${k}"${k === tpDefault ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        <label class="fld">Schlüssel<select id="exClef"><option value="treble"${r.clef !== 'bass' ? ' selected' : ''}>Violinschlüssel</option><option value="bass"${r.clef === 'bass' ? ' selected' : ''}>Bassschlüssel</option></select></label>
+      </div>
+      <p class="small">${parsed.notes.length} Noten, ca. ${bars} Takte${r.pages > 1 ? ` von ${r.pages} Seiten` : ''}${mainBars ? ` · Hauptstimme: ${mainBars} Takte` : ''}</p>
+      <p class="warn" id="exWarn" hidden></p>
+      ${r.num !== P.score.num || r.den !== P.score.den ? `<p class="warn">Taktart ${r.num}/${r.den} weicht von der Hauptstimme (${P.score.num}/${P.score.den}) ab.</p>` : ''}
+      ${mainBars && Math.abs(bars - mainBars) > 1 ? '<p class="warn">Die Taktzahl weicht ab – fehlen Seiten, oder gibt es Wiederholungen nur in einer der Stimmen?</p>' : ''}
+      ${ocrChecks(parsed, M.meterInfo(r.num, r.den), r.pickup)}
+      ${r.remarks ? `<p class="muted">Hinweis von Claude: ${esc(r.remarks)}</p>` : ''}`,
+    onOpen: w => {
+      const chk = () => {
+        const iv = A.writtenIv($('#exInst', w).value, $('#exTp', w).value, $('#exClef', w).value);
+        const exp = mainConcert + M.fifthsOfInterval(iv[0], iv[1]);
+        const warn = $('#exWarn', w);
+        warn.hidden = !P.score.notes.length || exp === r.keyFifths;
+        warn.textContent = `Vorzeichen passen nicht zusammen: erkannt ${M.keyName(r.keyFifths)}-Dur-Vorzeichen, zur Hauptstimme passend wären ${M.keyName(exp)}-Dur-Vorzeichen. Prüfe Instrument und Stimmung.`;
+      };
+      w.addEventListener('change', chk); chk();
+    },
+    actions: [{ label: 'Verwerfen', value: null }, { label: 'Übernehmen', primary: true, value: w => ({ inst: $('#exInst', w).value, no: +$('#exNo', w).value, tp: $('#exTp', w).value, clef: $('#exClef', w).value }) }],
+  });
+  if (!res) return;
+  ({ inst, no } = res);
+  const iv = A.writtenIv(inst, res.tp, res.clef);
+  addExtra({ inst, no, iv, clef: res.clef, keyFifths: r.keyFifths, pickup: r.pickup < met.barT ? r.pickup : 0, notes: parsed.notes.map(M.cleanNote), pages: r.pages });
+  st.ocrImages = [];
+  renderNoten();
+}
+function addExtra(o) {
+  pushUndo();
+  const old = P.score.extra.find(x => x.inst === o.inst && (x.no || 1) === (o.no || 1));
+  const x = { id: old ? old.id : S.uid('x'), name: extraName(o.inst, o.no), ...o };
+  if (old) P.score.extra[P.score.extra.indexOf(old)] = x; else P.score.extra.push(x);
+  linkExtra(x);
+  recalc(); dirty();
+  toast(old ? `${x.name}: Noten ersetzt` : `${x.name} eingelesen – die anderen Stimmen passen sich an`, 4000);
+}
+// Eingelesene Stimme mit einer Stimme der Besetzung verbinden (oder neu anlegen)
+function linkExtra(x) {
+  const parts = P.arr.parts;
+  if (parts.some(p => p.given === x.id)) return;
+  const same = parts.filter(p => p.inst === x.inst);
+  let pt = same[(x.no || 1) - 1];
+  if (pt && pt.given) pt = same.find(p => !p.given);
+  if (!pt) {
+    const ROLE = { tenorhorn: 'gegen', bariton: 'gegen2', trompete: 'sig1', tuba: 'bass', fluegelhorn: 'v2', klarinette: 'mel', esklarinette: 'mel', posaune: 'pad1', horn: 'nach1', eshorn: 'nach1' };
+    pt = { id: S.uid('p'), inst: x.inst, role: ROLE[x.inst] || 'pad1', on: true };
+    const at = parts.map(p => p.inst).lastIndexOf(x.inst);
+    parts.splice(at >= 0 ? at + 1 : parts.length, 0, pt);
+  }
+  pt.given = x.id; pt.on = true;
+}
+function removeExtra(id) {
+  pushUndo();
+  P.score.extra = P.score.extra.filter(x => x.id !== id);
+  for (const p of P.arr.parts) if (p.given === id) delete p.given;
+  recalc(); renderNoten(); dirty();
+}
+async function editExtraText(id) {
+  const x = P.score.extra.find(e => e.id === id); if (!x) return;
+  const txt = await dialog({
+    title: `${x.name} als Text`, wide: true,
+    html: `<p class="small muted">So notiert, wie die Stimme auf dem Blatt steht (${esc(TP_LABEL[x.iv[1] === 0 ? 'c' : x.iv[1] === 7 ? 'f' : x.iv[1] === 9 || x.iv[1] === -3 || x.iv[1] === 21 ? 'es' : 'b'])}). Gleiche Schreibweise wie bei der Hauptstimme.</p>
+      <textarea id="exText" rows="10" spellcheck="false" autocapitalize="off" autocomplete="off">${esc(M.notesToText(x.notes, meter(), x.pickup || 0))}</textarea><p class="warn small" id="exErr" hidden></p>`,
+    actions: [{ label: 'Abbrechen', value: null }, { label: 'Speichern', primary: true, value: w => $('#exText', w).value }],
+  });
+  if (txt == null) return;
+  const r = M.parseNotes(txt);
+  if (r.errors.length) { dialog({ title: 'Nicht gespeichert', html: `<p>Nicht lesbar: ${esc(r.errors.slice(0, 5).join(' · '))}</p>` }); return; }
+  pushUndo(); x.notes = r.notes.map(M.cleanNote); recalc(); renderNoten(); dirty();
+}
+function renderExtras() {
+  const list = P.score.extra || [];
+  $('#extraCard').hidden = !list.length;
+  $('#extraList').innerHTML = list.map(x => {
+    const linked = P.arr.parts.some(p => p.given === x.id && p.on !== false);
+    const bars = barsOf(x.notes, meter(), x.pickup || 0);
+    return `<div class="prow xrow" data-x="${x.id}" style="--c:${COLORS[x.inst]}">
+      <b class="pl">${esc(x.name)}</b>
+      <span class="hint">${bars} Takte · ${x.notes.filter(n => n.p).length} Noten${linked ? '' : ' · <em>nur als Vorlage, keine eigene Stimme</em>'}</span>
+      <span class="pbtns"><button class="btn sm" data-xact="view"${linked ? '' : ' disabled'}>Ansehen</button><button class="btn sm" data-xact="text">Als Text</button><button class="btn sm ghost" data-xact="del" aria-label="Eingelesene Stimme entfernen">×</button></span>
+    </div>`;
+  }).join('');
+}
+function renderResearch() {
+  const t = (P.score.title || '').trim(), c = (P.score.composer || '').trim();
+  const show = !!t && t !== 'Beispiel-Polka';
+  $('#researchCard').hidden = !show;
+  if (!show) return;
+  const q = [`„${t}“`, c].filter(Boolean).join(' ');
+  $('#rsNotes').href = 'https://www.google.com/search?q=' + encodeURIComponent(`"${t}" ${c} Noten Blasmusik Stimmen`.replace(/\s+/g, ' ').trim());
+  $('#rsYt').href = 'https://www.youtube.com/results?search_query=' + encodeURIComponent(`${t} ${c} Blasmusik`.replace(/\s+/g, ' ').trim());
+  $('#researchText').textContent = `Suche nach ${q}: Vielleicht findest du die Stimmen beim Verlag oder in der Notenmappe deiner Kapelle, und auf YouTube hörst du, wer wann die Melodie hat. Fotografiere die anderen Stimmen dann oben unter „Was ist auf den Fotos?“ mit dem passenden Instrument.`;
 }
 async function importXmlFile(file) {
   try {
@@ -409,11 +600,19 @@ async function importXmlFile(file) {
     const res = await dialog({
       title: 'MusicXML öffnen',
       html: `<label class="fld">Stimme<select id="xPart">${parts.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
+        <label class="fld">Laden als<select id="xAs">${OCR_KINDS.filter(k => k[0] !== 'auto').map(([v, l]) => `<option value="${v}">${esc(v === 'main' ? 'Hauptstimme (daraus entsteht alles)' : 'weitere Stimme: ' + l)}</option>`).join('')}</select></label>
         <label class="fld">Notiert für<select id="xTr"><option value="auto">automatisch erkennen</option><option value="b">B-Instrument (Flügelhorn, Trompete, Klarinette)</option><option value="c">C – klingend (Klavier, Gesang, Flöte)</option><option value="es">Es-Instrument (Es-Horn, Altsax)</option><option value="f">F-Horn</option><option value="tenor">Tenorhorn/Bariton in B (Violinschlüssel)</option></select></label>`,
-      actions: [{ label: 'Abbrechen', value: null }, { label: 'Laden', primary: true, value: w => ({ part: $('#xPart', w).value, tr: $('#xTr', w).value }) }],
+      actions: [{ label: 'Abbrechen', value: null }, { label: 'Laden', primary: true, value: w => ({ part: $('#xPart', w).value, tr: $('#xTr', w).value, as: $('#xAs', w).value }) }],
     });
     if (!res) return;
     const r = importPart(doc, res.part, res.tr);
+    if (res.as !== 'main') {
+      // in die Notation des Instruments umrechnen (importPart liefert Flügelhorn-Notation)
+      const [inst, no] = res.as.split(':'); const iv = A.INSTR[inst].iv;
+      addExtra({ inst, no: +no, iv, clef: A.INSTR[inst].clef, keyFifths: Math.max(-7, Math.min(7, r.keyFifths - 2 + M.fifthsOfInterval(iv[0], iv[1]))), pickup: r.pickup, notes: r.notes.map(n => ({ ...n, p: n.p && M.tr(n.p, iv[0] - 1, iv[1] - 2) })) });
+      renderNoten();
+      return;
+    }
     pushUndo();
     Object.assign(P.score, { title: r.title || P.score.title, keyFifths: r.keyFifths, mode: r.mode, num: r.num, den: r.den, pickup: r.pickup, notes: r.notes });
     if (r.tempo) P.score.tempo = r.tempo;
@@ -423,15 +622,48 @@ async function importXmlFile(file) {
 }
 
 // ---------- Vorhören (Synthesizer) ----------
-function partNoteEvents(events, transposeSemis, timbre, vel) {
-  const s = spt(), out = [];
-  for (let i = 0; i < events.length; i++) {
-    const e = events[i]; if (!e.p) continue;
-    const prev = events[i - 1];
-    if (prev && prev.p && prev.tie && M.midi(prev.p) === M.midi(e.p) && prev.t + prev.d === e.t) { out[out.length - 1].dur += e.d * s; continue; }
-    out.push({ type: 'note', t: e.t * s, dur: e.d * s, midi: M.midi(e.p) + transposeSemis, timbre, vel });
+// Lautstärkeverlauf aus Dynamik und Gabeln (Faktor 1 = mf)
+function levelFn(events) {
+  const marks = [], ramps = []; let open = null;
+  for (const e of events) {
+    if (open && (e.hpEnd || e.dyn) && e.t > open.t0) { ramps.push({ ...open, t1: e.t }); open = null; }
+    if (e.dyn && M.DYN_LEVEL[e.dyn]) marks.push({ t: e.t, dyn: e.dyn });
+    if (e.hp) open = { t0: e.t, kind: e.hp };
   }
-  return out;
+  if (open) ramps.push({ ...open, t1: open.t0 + meter().barT });
+  const pts = [...marks.map(m => ({ t: m.t, m })), ...ramps.map(r => ({ t: r.t0, r }))].sort((a, b) => a.t - b.t || (a.m ? -1 : 1));
+  return t => {
+    let v = M.DYN_LEVEL.mf;
+    for (const p of pts) {
+      if (p.t > t) break;
+      if (p.m) { const d = p.m.dyn; if (d === 'fp') v = M.DYN_LEVEL.p; else if (d !== 'sf' && d !== 'sfz') v = M.DYN_LEVEL[d]; continue; }
+      const r = p.r, end = marks.find(m => m.t === r.t1 && !['sf', 'sfz', 'fp'].includes(m.dyn));
+      const target = end ? M.DYN_LEVEL[end.dyn] : clamp(v * (r.kind === '<' ? 1.3 : 0.7), 0.3, 1.2);
+      if (t < r.t1) return v + (target - v) * (t - r.t0) / (r.t1 - r.t0);
+      v = target;
+    }
+    return v;
+  };
+}
+function partNoteEvents(events, transposeSemis, timbre, vel) {
+  const s = spt(), out = [], lv = levelFn(events);
+  let slur = false;
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    if (e.sl) slur = true;
+    const legato = slur && !e.slEnd;
+    if (e.slEnd) slur = false;
+    if (!e.p) continue;
+    const prev = events[i - 1];
+    if (prev && prev.p && prev.tie && M.midi(prev.p) === M.midi(e.p) && prev.t + prev.d === e.t) { const o = out[out.length - 1]; o.len += e.d; if (!legato) o.gate = Math.min(o.gate, 1); continue; }
+    const art = e.art || '';
+    let g = M.DYN_LEVEL[e.dyn] && ['sf', 'sfz', 'fp'].includes(e.dyn) ? 1.3 : 1;
+    if (art.includes('>')) g *= 1.25; if (art.includes('^')) g *= 1.35;
+    let gate = legato ? 1.08 : 1;
+    if (art.includes('.')) gate = 0.5; else if (art.includes('-')) gate = 1.06; else if (art.includes('^')) gate = 0.8;
+    out.push({ type: 'note', t: e.t * s, len: e.d, gate, midi: M.midi(e.p) + transposeSemis, timbre, vel: Math.min(1.6, vel * g * lv(e.t) / M.DYN_LEVEL.mf) });
+  }
+  return out.map(({ len, gate, ...o }) => ({ ...o, dur: len * s * gate }));
 }
 function clickEvents(from, to, ciDur, metroOn) {
   const m = meter(), s = spt(), beat = m.beatT * s, bar = m.barT * s, pick = P.score.pickup * s, out = [];
@@ -490,6 +722,20 @@ function renderStimmen() {
   $('#aStyle').value = P.arr.style; $('#aRate').value = P.arr.chordRate;
   const r = fRange(); $('#aLo').innerHTML = rangeOptions(r[0]); $('#aHi').innerHTML = rangeOptions(r[1]);
   renderChordRow(); renderPartList(); renderPartView();
+  $('#arrIdeas').textContent = st.arr ? ideasText(st.arr) : '';
+}
+function ideasText(a) {
+  const I = a.ideas; if (!I) return '';
+  const rng = r => r.from >= r.to ? `T. ${r.from}` : `T. ${r.from}–${r.to}`;
+  const lead = a.parts.find(p => p.role === 'gegen');
+  const out = [];
+  if (I.lead.length) out.push('Melodie-Wechsel: ' + I.lead.map(l => `${l.src || (lead ? lead.label : 'Gegenstimme')} ${rng(l)}`).join(', '));
+  if (I.intro.length) out.push('Einleitung mit Signal ' + I.intro.map(rng).join(', '));
+  if (I.signals.length) out.push('Trompeten-Signale T. ' + I.signals.join(', '));
+  if (I.fills.length && lead) out.push(`Überleitungen ${lead.label} T. ` + I.fills.join(', '));
+  if (I.runs.length && a.parts.some(p => p.role === 'bass')) out.push('Bass-Läufe T. ' + I.runs.join(', '));
+  if (I.climax.length && a.parts.some(p => p.role === 'sig1')) out.push('Trompete über der Melodie ' + I.climax.map(rng).join(', '));
+  return out.length ? 'Ideen im Arrangement: ' + out.join(' · ') : '';
 }
 function barNum(t) { const m = meter(), pk = P.score.pickup; return pk && t < pk ? 0 : Math.floor((t - pk) / m.barT) + 1; }
 function renderChordRow() {
@@ -506,7 +752,7 @@ function renderPartList() {
       <input type="checkbox" data-k="on" aria-label="Stimme verwenden"${pt.on !== false ? ' checked' : ''}>
       <b class="pl">${esc(res ? res.label : A.INSTR[pt.inst].name)}</b>
       <select data-k="inst" aria-label="Instrument">${instOpts(pt.inst)}</select>
-      <select data-k="role" aria-label="Aufgabe">${roleOpts(pt.role)}</select>
+      ${pt.given ? `<span class="tag" title="Noten aus dem Foto bzw. der Datei">eingelesen</span>` : `<select data-k="role" aria-label="Aufgabe">${roleOpts(pt.role)}</select>`}
       <span class="hint">${res ? esc(OCT_HINT(res.flg.shift)) + (res.flg.outOfRange ? ` · <em>${res.flg.outOfRange} Noten außerhalb deines Umfangs</em>` : '') : ''}</span>
       <span class="pbtns"><button class="btn sm" data-pact="view"${res ? '' : ' disabled'}>Noten</button><button class="btn sm ghost" data-pact="del" aria-label="Stimme entfernen">×</button></span>
     </div>`;
@@ -519,12 +765,12 @@ function renderPartView() {
   $$('#partMode button').forEach(b => b.classList.toggle('on', b.dataset.mode === st.partMode));
   const p = st.arr.parts.find(x => x.id === st.partView) || st.arr.parts[0];
   st.partView = p.id;
-  const inst = A.INSTR[p.inst], v = st.partMode === 'flg' ? p.flg : p.orig;
+  const v = st.partMode === 'flg' ? p.flg : p.orig, oiv = p.orig.iv;
   const r = fRange();
   info.innerHTML = st.partMode === 'flg'
     ? `<b>${esc(p.label)}</b> · ${esc(A.ROLES[p.role])} · für Flügelhorn in B notiert · ${esc(OCT_HINT(p.flg.shift))}${p.flg.outOfRange ? ` · <em>${p.flg.outOfRange} Noten außerhalb deines Umfangs (orange)</em>` : ''}`
-    : `<b>${esc(p.label)}</b> · Originalstimme ${inst.iv[1] ? `in ${inst.iv[1] === 2 ? 'B' : inst.iv[1] === 14 ? 'B (eine Oktave tiefer klingend)' : inst.iv[1] === 7 ? 'F' : inst.iv[1] === 9 || inst.iv[1] === -3 ? 'Es' : ''}` : 'in C'} · ${inst.clef === 'bass' ? 'Bassschlüssel' : 'Violinschlüssel'}`;
-  const iv = st.partMode === 'flg' ? [1, 2] : inst.iv;
+    : `<b>${esc(p.label)}</b> · Originalstimme ${oiv[1] ? `in ${oiv[1] === 2 ? 'B' : oiv[1] === 14 || oiv[1] === 26 ? 'B (tiefer klingend)' : oiv[1] === 7 ? 'F' : oiv[1] === 9 || oiv[1] === -3 || oiv[1] === 21 ? 'Es' : ''}` : 'in C'} · ${p.orig.clef === 'bass' ? 'Bassschlüssel' : 'Violinschlüssel'}`;
+  const iv = st.partMode === 'flg' ? [1, 2] : oiv;
   st.staffs.part = renderStaff(host, {
     events: v.events, meter: meter(), pickup: P.score.pickup, totalT: st.arr.totalT, clef: v.clef, keyFifths: v.keyFifths,
     chords: A.chordMarks(st.arr, iv[0], iv[1]),
@@ -538,10 +784,9 @@ function applyPreset(key) {
 function exportArrangement(mode) {
   if (!st.arr) return toast('Erst Noten eingeben');
   const parts = st.arr.parts.map((p, i) => {
-    const inst = A.INSTR[p.inst];
     const v = mode === 'flg' ? p.flg : p.orig;
-    const iv = mode === 'flg' ? [1, 2] : inst.iv;
-    return { name: mode === 'flg' ? `${p.label} (für Flügelhorn)` : p.label, events: v.events, keyFifths: v.keyFifths, clef: v.clef, transpose: mode === 'flg' ? [1 + 7 * p.flg.k, 2 + 12 * p.flg.k] : inst.iv, chords: i === 0 ? st.arr.segs.map(s => ({ t: s.t0, chord: s.chord, dl: iv[0], ds: iv[1] })) : null };
+    const iv = mode === 'flg' ? [1, 2] : p.orig.iv;
+    return { name: mode === 'flg' ? `${p.label} (für Flügelhorn)` : p.label, events: v.events, keyFifths: v.keyFifths, clef: v.clef, transpose: mode === 'flg' ? [1 + 7 * p.flg.k, 2 + 12 * p.flg.k] : p.orig.iv, chords: i === 0 ? st.arr.segs.map(s => ({ t: s.t0, chord: s.chord, dl: iv[0], ds: iv[1] })) : null };
   });
   const xml = exportXml(P.score.title || P.name, P.score.num, P.score.den, P.score.pickup, st.arr.totalT, P.score.tempo, parts);
   saveFile(new Blob([xml], { type: 'application/vnd.recordare.musicxml+xml' }), `${(P.score.title || P.name).replace(/[\\/:*?"<>|]/g, '')} – ${mode === 'flg' ? 'Flügelhorn' : 'Original'}.musicxml`);
@@ -1268,7 +1513,16 @@ function bind() {
   setTop(); window.addEventListener('resize', setTop);
   $('#projName').addEventListener('change', e => { P.name = e.target.value.trim() || 'Unbenannt'; dirty(); });
   // Noten
-  $('#nTitle').addEventListener('change', e => { P.score.title = e.target.value; dirty(); });
+  $('#nTitle').addEventListener('change', e => { P.score.title = e.target.value; renderResearch(); dirty(); });
+  $('#nComposer').addEventListener('change', e => { P.score.composer = e.target.value.trim(); renderResearch(); dirty(); });
+  $('#ocrKind').addEventListener('change', e => { st.ocrKind = e.target.value; renderOcr(); });
+  $('#extraList').addEventListener('click', e => {
+    const b = e.target.closest('[data-xact]'); if (!b) return;
+    const id = b.closest('[data-x]').dataset.x;
+    if (b.dataset.xact === 'del') confirmDlg('Eingelesene Stimme entfernen?', 'Die Stimme wird danach wieder automatisch erzeugt.', 'Entfernen', true).then(ok => ok && removeExtra(id));
+    else if (b.dataset.xact === 'text') editExtraText(id);
+    else { const pt = P.arr.parts.find(p => p.given === id); if (pt) { st.partView = pt.id; location.hash = '#stimmen'; setTimeout(() => $('#partView').scrollIntoView({ behavior: 'smooth', block: 'start' }), 80); } }
+  });
   $('#nKey').addEventListener('change', e => changeKey(+e.target.value));
   $('#nMode').addEventListener('change', e => { pushUndo(); P.score.mode = e.target.value; P.arr.chordOverrides = {}; fillKeySelect(); afterScoreEdit(); });
   $('#nTime').addEventListener('change', e => { pushUndo(); const [a, b] = e.target.value.split('/').map(Number); P.score.num = a; P.score.den = b; if (P.score.pickup >= meter().barT) P.score.pickup = 0; P.arr.chordOverrides = {}; fillPickupSelect(); afterScoreEdit(); });
@@ -1280,7 +1534,13 @@ function bind() {
   $('#editBar').addEventListener('click', e => { const b = e.target.closest('[data-ed]'); if (b) editNote(b.dataset.ed); });
   $('#nPlay').addEventListener('click', () => playPreview('mel'));
   for (const id of ['#ocrFile', '#ocrCam']) $(id).addEventListener('change', e => { addOcrFiles([...e.target.files]); e.target.value = ''; });
-  $('#ocrThumbs').addEventListener('click', e => { const b = e.target.closest('[data-ocrdel]'); if (b) { st.ocrImages.splice(+b.dataset.ocrdel, 1); renderOcr(); } });
+  $('#ocrThumbs').addEventListener('click', e => {
+    const d = e.target.closest('[data-ocrdel]'), m = e.target.closest('[data-ocrmv]');
+    if (d) st.ocrImages.splice(+d.dataset.ocrdel, 1);
+    else if (m) { const i = +m.dataset.ocrmv; [st.ocrImages[i - 1], st.ocrImages[i]] = [st.ocrImages[i], st.ocrImages[i - 1]]; }
+    else return;
+    renderOcr();
+  });
   $('#ocrRun').addEventListener('click', runOcr);
   $('#xmlFile').addEventListener('change', e => { if (e.target.files[0]) importXmlFile(e.target.files[0]); e.target.value = ''; });
   $('#nHelp').addEventListener('click', () => dialog({ title: 'Noten eintippen', wide: true, html: $('#helpText').innerHTML }));
@@ -1303,6 +1563,7 @@ function bind() {
     const row = e.target.closest('[data-id]'), pt = P.arr.parts.find(p => p.id === row.dataset.id), k = e.target.dataset.k;
     pushUndo();
     if (k === 'on') pt.on = e.target.checked; else pt[k] = e.target.value;
+    if (k === 'inst' && pt.given) delete pt.given;
     recalc(); renderStimmen(); dirty();
   });
   $('#partList').addEventListener('click', e => {

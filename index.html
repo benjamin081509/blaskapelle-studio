@@ -57,13 +57,15 @@
     <div class="card">
       <h2>Noten fotografieren</h2>
       <div id="ocrClaude" hidden>
-        <p class="muted small">Fotografiere deine Flügelhorn-1-Stimme (gerade, gut beleuchtet, ganze Seite). Mehrere Seiten gehen auch.</p>
+        <p class="muted small">Fotografiere die Stimme gerade, gut beleuchtet und mit der ganzen Seite. Bei mehreren Seiten fotografierst du einfach eine nach der anderen; die Reihenfolge zählt.</p>
+        <label class="fld">Was ist auf den Fotos?<select id="ocrKind"></select></label>
         <div class="row wrap">
           <label class="btn primary"><svg><use href="#i-camera"/></svg>Foto aufnehmen<input id="ocrCam" type="file" accept="image/*" capture="environment" hidden></label>
           <label class="btn"><svg><use href="#i-image"/></svg>Bild wählen<input id="ocrFile" type="file" accept="image/*" multiple hidden></label>
         </div>
         <div class="thumbs" id="ocrThumbs"></div>
         <button class="btn primary wide" id="ocrRun" hidden>Noten erkennen</button>
+        <p class="muted small" id="ocrKindHint"></p>
         <p class="status" id="ocrStatus" hidden></p>
         <p class="muted small" id="ocrHint"></p>
       </div>
@@ -85,6 +87,7 @@
       <h2>Stück</h2>
       <div class="form">
         <label class="fld span2">Titel<input id="nTitle" maxlength="80"></label>
+        <label class="fld span2">Komponist / Bearbeiter<input id="nComposer" maxlength="80" placeholder="steht meist oben rechts"></label>
         <label class="fld">Tonart (für Flügelhorn notiert)<select id="nKey"></select></label>
         <label class="fld">Tongeschlecht<select id="nMode"><option value="major">Dur</option><option value="minor">Moll</option></select></label>
         <label class="fld">Taktart<select id="nTime"><option>2/4</option><option>3/4</option><option>4/4</option><option>2/2</option><option>6/8</option><option>3/8</option><option>12/8</option></select></label>
@@ -92,6 +95,24 @@
         <label class="fld span2">Auftakt<select id="nPickup"></select></label>
       </div>
     </div>
+  </div>
+
+  <div class="card" id="researchCard" hidden>
+    <h2>Mehr zu diesem Stück finden</h2>
+    <p class="small" id="researchText"></p>
+    <div class="row wrap">
+      <a class="btn" id="rsNotes" href="#" target="_blank" rel="noopener"><svg><use href="#i-image"/></svg>Noten der anderen Stimmen suchen</a>
+      <a class="btn" id="rsYt" href="#" target="_blank" rel="noopener"><svg><use href="#i-play"/></svg>Aufnahmen anhören (YouTube)</a>
+    </div>
+    <details class="tips"><summary>Warum macht das die App nicht selbst?</summary>
+      <p class="small">Die App kann nicht selbst im Internet suchen und keine YouTube-Aufnahmen anhören. Die Stimmen von Verlagen sind außerdem fast immer urheberrechtlich geschützt und nur als Kaufnoten zu haben. Am zuverlässigsten ist deshalb: die anderen Stimmen aus der Notenmappe deiner Kapelle fotografieren und oben unter „Was ist auf den Fotos?“ das Instrument wählen. Dann richten sich alle übrigen Stimmen nach diesen echten Noten. Wenn du nur die Aufnahme hast, hör sie dir an und korrigiere einzelne Stellen (zum Beispiel wo das Tenorhorn die Melodie hat) direkt in den Stimmen.</p>
+    </details>
+  </div>
+
+  <div class="card" id="extraCard" hidden>
+    <h2>Eingelesene weitere Stimmen</h2>
+    <p class="muted small">Diese Stimmen werden so übernommen, wie sie auf dem Blatt stehen. Die übrigen Stimmen richten sich danach (Harmonie, Melodie-Wechsel, Terzen).</p>
+    <div id="extraList" class="partlist"></div>
   </div>
 
   <div class="card">
@@ -117,6 +138,10 @@
         <button data-ed="d1" aria-label="Ganze">1</button><button data-ed="d2" aria-label="Halbe">½</button><button data-ed="d4" aria-label="Viertel">¼</button><button data-ed="d8" aria-label="Achtel">⅛</button><button data-ed="d16" aria-label="Sechzehntel">1/16</button>
         <button data-ed="dot" aria-label="Punktiert">•</button><button data-ed="trip" aria-label="Triole">3</button>
         <button data-ed="rest" aria-label="Pause">Pause</button><button data-ed="tie" aria-label="Haltebogen">⌒</button>
+      </div>
+      <div class="edgroup">
+        <button data-ed="dyn" aria-label="Lautstärke, Crescendo, Decrescendo"><i>f p</i> &lt; &gt;</button><button data-ed="art." aria-label="Staccato (kurz)">stacc.</button><button data-ed="art-" aria-label="Tenuto (breit)">ten.</button><button data-ed="art>" aria-label="Akzent">&gt;</button>
+        <button data-ed="sl" aria-label="Bindebogen beginnt hier">( Bogen</button><button data-ed="slEnd" aria-label="Bindebogen endet hier">Bogen )</button><button data-ed="art^" aria-label="Marcato">^</button><button data-ed="artU" aria-label="Fermate">Fermate</button>
       </div>
       <div class="edgroup">
         <button data-ed="ins" aria-label="Note dahinter einfügen">+ Note</button><button data-ed="add" aria-label="Note am Ende anfügen">+ Ende</button><button data-ed="del" class="danger" aria-label="Note löschen">Löschen</button>
@@ -147,6 +172,7 @@
       <button class="btn" id="aXmlOrig"><svg><use href="#i-down"/></svg>MusicXML (Originalstimmen)</button>
       <button class="btn" id="aXmlFlg"><svg><use href="#i-down"/></svg>MusicXML (alles für Flügelhorn)</button>
     </div>
+    <p class="small ideas" id="arrIdeas"></p>
   </div>
 
   <div class="card">
@@ -338,10 +364,13 @@
     <tr><th>Oktave</th><td><code>c'</code> = c mit Hilfslinie unter dem System, <code>c''</code> = c im 3. Zwischenraum, <code>c'''</code> = hohes c (2 Hilfslinien). Ohne Strich = eine Oktave tiefer als <code>c'</code>.</td></tr>
     <tr><th>Dauer</th><td><code>1</code> Ganze, <code>2</code> Halbe, <code>4</code> Viertel, <code>8</code> Achtel, <code>16</code> Sechzehntel · Punkt: <code>4.</code> · Triole: <code>8t</code></td></tr>
     <tr><th>Pause</th><td><code>r4</code>, <code>r8</code> … ganzer Takt: passende Dauer, z.&nbsp;B. <code>r2</code> im 2/4-Takt</td></tr>
-    <tr><th>Bogen</th><td><code>g'2~ g'8</code> = gebunden</td></tr>
+    <tr><th>Haltebogen</th><td><code>g'2~ g'8</code> = gebunden</td></tr>
+    <tr><th>Artikulation</th><td>direkt hinter die Note: <code>-.</code> Staccato · <code>--</code> Tenuto · <code>-&gt;</code> Akzent · <code>-^</code> Marcato · <code>-U</code> Fermate, z.&nbsp;B. <code>c''8-.</code></td></tr>
+    <tr><th>Phrasierung</th><td>Bindebogen: <code>(</code> vor die erste Note, <code>)</code> hinter die letzte: <code>(e'8 f'8 g'4)</code></td></tr>
+    <tr><th>Dynamik</th><td>vor die Note: <code>\pp \p \mp \mf \f \ff \fp \sfz</code> · Crescendo <code>\&lt;</code> · Decrescendo <code>\&gt;</code> · Gabel zu Ende <code>\!</code></td></tr>
     <tr><th>Takt</th><td><code>|</code> optional als Taktstrich (wird geprüft) · <code>%</code> Kommentar</td></tr>
   </table>
-  <p>Beispiel: <code>g'8 a'8 | h'4 c''8. d''16 | e''2~ e''8 r8 |</code></p>
+  <p>Beispiel: <code>\mf (g'8 a'8 | h'4) c''8.-&gt; d''16 | \&lt; e''2~ e''8 \! \f g''8-. |</code></p>
   <p class="muted">Wiederholungen bitte ausschreiben. Die Tonart stellst du oben unter „Stück“ ein. Schreibe jeden Ton so, wie er gespielt wird – in G-Dur also <code>fis</code>, nicht <code>f</code>. Die Vorzeichen im Notenbild setzt die App selbst.</p>
 </div>
 

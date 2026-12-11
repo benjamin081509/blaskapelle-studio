@@ -83,20 +83,41 @@ export function meterInfo(num, den) {
 export const secPerTick = (tempo, meter) => 60 / (tempo * meter.beatT);
 
 // ---------- Notentext ----------
+// Zeichen über/unter den Noten (an jeder Note optional):
+//   art: Artikulation als Zeichenkette aus  .  (Staccato)  -  (Tenuto)  >  (Akzent)  ^  (Marcato)  U  (Fermate)
+//   dyn: Dynamik (pp, p, mf, f …), hp: '<' Crescendo / '>' Decrescendo beginnt hier, hpEnd: Gabel endet hier
+//   sl: Bindebogen beginnt hier, slEnd: Bindebogen endet hier
+// Text: „\f“ „\<“ „\>“ „\!“ und „(“ stehen VOR der Note, „)“ und Artikulation (-. -- -> -^ -U) DAHINTER.
+export const MARKS = ['art', 'dyn', 'hp', 'hpEnd', 'sl', 'slEnd'];
+export const DYNS = ['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'fp', 'sf', 'sfz'];
+export const DYN_LEVEL = { ppp: 0.3, pp: 0.4, p: 0.52, mp: 0.65, mf: 0.8, f: 0.95, ff: 1.1, fff: 1.2, fp: 0.95, sf: 1.15, sfz: 1.2 };
+export function copyMarks(from, to = {}) { if (from) for (const k of MARKS) if (from[k]) to[k] = from[k]; return to; }
+// Note für die Speicherung: nur bekannte Felder
+export const cleanNote = n => copyMarks(n, { p: n.p ? { s: n.p.s, a: n.p.a } : null, d: n.d, tie: !!n.tie && !!n.p });
 const DUR = { 1: 96, 2: 48, 4: 24, 8: 12, 16: 6, 32: 3 };
 const ACC = { isis: 2, is: 1, eses: -2, ses: -2, es: -1, s: -1 };
-const TOKEN = /^([a-hA-Hr])(isis|is|eses|ses|es|s)?([',]*)(\d+)?(\.{0,2})(t?)(~?)$/;
+const TOKEN = /^([a-hA-Hr])(isis|is|eses|ses|es|s)?([',]*)(\d+)?(\.{0,2})(t?)((?:-[.\->^U])*)(~?)$/;
+const DYN_TOK = /^\\(ppp|pp|p|mp|mf|fff|ff|fp|f|sfz|sf)$/;
+const ART_ORDER = '>^-.U';
+const normArt = a => ART_ORDER.split('').filter(c => a.includes(c)).join('');
 
 export function parseNotes(text) {
   const notes = [], errors = [];
-  let lastD = 24;
-  const tokens = text.replace(/%[^\n]*/g, ' ').replace(/\|/g, ' | ').replace(/~/g, '~ ').split(/\s+/).filter(Boolean);
+  let lastD = 24, pend = {};
+  const tokens = text.replace(/%[^\n]*/g, ' ').replace(/\|/g, ' | ').replace(/~/g, '~ ').replace(/\(/g, ' ( ').replace(/\)/g, ' ) ').split(/\s+/).filter(Boolean);
   for (const tok of tokens) {
     if (tok === '|') { if (notes.length) notes[notes.length - 1].bar = true; continue; }
     if (tok === '~') { if (notes.length) notes[notes.length - 1].tie = true; continue; }
+    if (tok === '(') { pend.sl = true; continue; }
+    if (tok === ')') { if (notes.length) notes[notes.length - 1].slEnd = true; continue; }
+    const dm = DYN_TOK.exec(tok);
+    if (dm) { pend.dyn = dm[1]; continue; }
+    if (tok === '\\<' || tok === '\\cresc') { pend.hp = '<'; continue; }
+    if (tok === '\\>' || tok === '\\decresc' || tok === '\\dim') { pend.hp = '>'; continue; }
+    if (tok === '\\!') { pend.hpEnd = true; continue; }
     const r = TOKEN.exec(tok);
     if (!r) { errors.push(`Unbekannt: „${tok}“`); continue; }
-    const [, l, acc, octs, dn, dots, trip, tie] = r;
+    const [, l, acc, octs, dn, dots, trip, artg, tie] = r;
     let d = lastD;
     if (dn) {
       if (!DUR[dn]) { errors.push(`Ungültige Dauer in „${tok}“`); continue; }
@@ -117,22 +138,30 @@ export function parseNotes(text) {
       for (const c of octs) o += c === "'" ? 1 : -1;
       p = { s: o * 7 + L, a };
     } else if (octs || acc) { errors.push(`Pause mit Zusatz: „${tok}“`); }
-    notes.push({ p, d, tie: !!tie && !!p });
+    const n = { p, d, tie: !!tie && !!p };
+    const art = artg ? normArt(artg.match(/-./g).map(x => x[1]).join('')) : '';
+    if (art) n.art = art;
+    Object.assign(n, pend); pend = {};
+    notes.push(n);
   }
   return { notes, errors };
 }
 
 const DUR_TOK = { 96: '1', 72: '2.', 84: '2..', 48: '2', 36: '4.', 42: '4..', 24: '4', 18: '8.', 21: '8..', 12: '8', 9: '16.', 6: '16', 3: '32', 144: '1.', 64: '1t', 32: '2t', 16: '4t', 8: '8t', 4: '16t', 2: '32t' };
 export function durTok(d) { return DUR_TOK[d]; }
+const artTok = a => (a || '').split('').map(c => '-' + c).join('');
 
 export function notesToText(notes, meter, pickup = 0) {
   const lines = []; let line = [], t = 0, bars = 0;
   let nextBar = pickup > 0 ? pickup : meter.barT;
   for (const n of notes) {
     const parts = DUR_TOK[n.d] ? [n.d] : decompose(n.d);
+    if (n.dyn) line.push('\\' + n.dyn);
+    if (n.hpEnd) line.push('\\!');
+    if (n.hp) line.push(n.hp === '<' ? '\\<' : '\\>');
     parts.forEach((d, i) => {
-      const last = i === parts.length - 1;
-      line.push((n.p ? deName(n.p) : 'r') + DUR_TOK[d] + ((n.p && (!last || n.tie)) ? '~' : ''));
+      const first = i === 0, last = i === parts.length - 1;
+      line.push((first && n.sl ? '(' : '') + (n.p ? deName(n.p) : 'r') + DUR_TOK[d] + (first ? artTok(n.art) : '') + ((n.p && (!last || n.tie)) ? '~' : '') + (last && n.slEnd ? ')' : ''));
     });
     t += n.d;
     while (t >= nextBar) {
@@ -162,7 +191,7 @@ export function checkBars(notes, meter, pickup = 0) {
 // ---------- Ereignisse / Takteinteilung ----------
 export function toEvents(notes) {
   const ev = []; let t = 0;
-  notes.forEach((n, i) => { ev.push({ t, d: n.d, p: n.p, tie: !!n.tie, i }); t += n.d; });
+  notes.forEach((n, i) => { ev.push(copyMarks(n, { t, d: n.d, p: n.p, tie: !!n.tie, i })); t += n.d; });
   return ev;
 }
 export const eventsEnd = ev => ev.reduce((m, e) => Math.max(m, e.t + e.d), 0);
@@ -195,11 +224,14 @@ export function splitMeasures(events, meter, pickup, totalT) {
   const sorted = [...events].sort((a, b) => a.t - b.t);
   for (const m of ms) {
     let t = m.t0;
-    const push = (p, t0, d, src, tieOut) => {
+    const push = (p, t0, d, src, tieOut, e, isFirst, isLast) => {
       const parts = decompose(d);
       let tt = t0;
       parts.forEach((v, k) => {
-        m.items.push({ p, t: tt, d: v, i: src, tie: !!p && (k < parts.length - 1 || tieOut), trip: v % 3 !== 0 });
+        const it = { p, t: tt, d: v, i: src, tie: !!p && (k < parts.length - 1 || tieOut), trip: v % 3 !== 0 };
+        if (e && isFirst && k === 0) for (const key of ['art', 'dyn', 'hp', 'hpEnd', 'sl']) if (e[key]) it[key] = e[key];
+        if (e && isLast && k === parts.length - 1 && e.slEnd) it.slEnd = true;
+        m.items.push(it);
         tt += v;
       });
     };
@@ -207,7 +239,7 @@ export function splitMeasures(events, meter, pickup, totalT) {
       const a = Math.max(e.t, m.t0), b = Math.min(e.t + e.d, m.t1);
       if (b <= a) continue;
       if (a > t) push(null, t, a - t, -1, false);
-      push(e.p, a, b - a, e.i, b < e.t + e.d || e.tie);
+      push(e.p, a, b - a, e.i, b < e.t + e.d || e.tie, e, a === e.t, b === e.t + e.d);
       t = b;
     }
     if (t < m.t1) push(null, t, m.t1 - t, -1, false);
@@ -219,8 +251,9 @@ export function splitMeasures(events, meter, pickup, totalT) {
 export const DEMO = {
   title: 'Beispiel-Polka',
   keyFifths: 0, mode: 'major', num: 2, den: 4, tempo: 112, pickup: 0,
-  text: `e'8 g'8 c''8 g'8 | e'4 c'4 | f'8 g'8 h'8 d''8 | c''8 h'8 c''4 |
-a'8 c''8 f''8 c''8 | g'8 c''8 e''8 c''8 | d''8 c''8 h'8 a'8 | g'4 r4 |
-e''8. d''16 c''8 e''8 | d''4 h'4 | d''8. c''16 h'8 d''8 | c''4 g'4 |
-a'8 c''8 f''4 | e''8 d''8 c''8 e''8 | d''8 h'8 g'8 h'8 | c''4 r4 |`
+  text: String.raw`\mf e'8-. g'8-. c''8-. g'8-. | (e'4 c'4) | f'8-. g'8-. h'8-. d''8-. | (c''8 h'8 c''4) |
+a'8-. c''8-. f''8-. c''8-. | g'8-. c''8-. e''8-. c''8-. | \< d''8 c''8 h'8 a'8 | \! g'4-> r4 |
+\p (e'8 f'8 g'8 a'8) | g'2 | (f'8 g'8 a'8 h'8) | a'4-- g'4 | r2 | r2 | r2 | r2 |
+\f e''8.-> d''16 c''8-. e''8-. | d''2-- | d''8.-> c''16 h'8-. d''8-. | c''4-- g'4-- |
+\< a'8 c''8 f''8 e''8 | \! \ff d''8-> c''8 h'8 d''8 | c''8-. g'8-. e'8-. g'8-. | c''4-> r4 |`
 };

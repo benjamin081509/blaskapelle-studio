@@ -1,5 +1,5 @@
 // Stück zwischen Claude-Ansicht und Aufnahme-App weitergeben (als Link)
-import { meterInfo, notesToText, parseNotes } from './music.js';
+import { meterInfo, notesToText, parseNotes, cleanNote } from './music.js';
 
 const b64u = u8 => {
   let s = '';
@@ -15,11 +15,14 @@ const unb64u = s => {
 };
 const pipe = async (u8, stream) => new Uint8Array(await new Response(new Blob([u8]).stream().pipeThrough(stream)).arrayBuffer());
 
+const flat = t => t.replace(/\s+/g, ' ').trim();
 export async function encodePiece(score, arr) {
+  const met = meterInfo(score.num, score.den);
   const o = {
-    v: 1, t: score.title || '', k: score.keyFifths, m: score.mode === 'minor' ? 1 : 0, n: score.num, d: score.den, b: score.tempo, p: score.pickup || 0,
-    x: notesToText(score.notes, meterInfo(score.num, score.den), score.pickup || 0).replace(/\s+/g, ' ').trim(),
-    a: { pr: arr.preset, st: arr.style, cr: arr.chordRate, co: arr.chordOverrides || {}, pa: arr.parts.map(p => [p.inst, p.role, p.on === false ? 0 : 1]) },
+    v: 2, t: score.title || '', c: score.composer || '', k: score.keyFifths, m: score.mode === 'minor' ? 1 : 0, n: score.num, d: score.den, b: score.tempo, p: score.pickup || 0,
+    x: flat(notesToText(score.notes, met, score.pickup || 0)),
+    e: (score.extra || []).map(x => ({ id: x.id, i: x.inst, no: x.no || 0, nm: x.name || '', iv: x.iv, c: x.clef, k: x.keyFifths, p: x.pickup || 0, x: flat(notesToText(x.notes, met, x.pickup || 0)) })),
+    a: { pr: arr.preset, st: arr.style, cr: arr.chordRate, co: arr.chordOverrides || {}, pa: arr.parts.map(p => p.given ? [p.inst, p.role, p.on === false ? 0 : 1, p.given] : [p.inst, p.role, p.on === false ? 0 : 1]) },
   };
   const raw = new TextEncoder().encode(JSON.stringify(o));
   if (typeof CompressionStream === 'function') {
@@ -39,9 +42,21 @@ export async function decodePiece(code) {
   const o = JSON.parse(new TextDecoder().decode(raw));
   const parsed = parseNotes(o.x || '');
   if (parsed.errors.length) throw new Error('Noten im Link sind beschädigt.');
+  const extra = (o.e || []).map(x => {
+    const pn = parseNotes(x.x || '');
+    return pn.errors.length ? null : { id: x.id, inst: x.i, no: x.no || 0, name: x.nm || '', iv: x.iv, clef: x.c || 'treble', keyFifths: x.k | 0, pickup: x.p || 0, notes: pn.notes.map(cleanNote) };
+  }).filter(Boolean);
+  const ids = new Set(extra.map(x => x.id));
   return {
-    score: { title: o.t || 'Stück', keyFifths: o.k | 0, mode: o.m ? 'minor' : 'major', num: o.n || 4, den: o.d || 4, tempo: o.b || 100, pickup: o.p || 0, notes: parsed.notes.map(n => ({ p: n.p, d: n.d, tie: n.tie })) },
-    arr: { preset: o.a.pr || 'boehmisch', style: o.a.st || 'polka', chordRate: o.a.cr || 'auto', chordOverrides: o.a.co || {}, parts: (o.a.pa || []).map(([inst, role, on], i) => ({ id: 'p' + Date.now().toString(36) + i, inst, role, on: !!on })) },
+    score: { title: o.t || 'Stück', composer: o.c || '', keyFifths: o.k | 0, mode: o.m ? 'minor' : 'major', num: o.n || 4, den: o.d || 4, tempo: o.b || 100, pickup: o.p || 0, notes: parsed.notes.map(cleanNote), extra },
+    arr: {
+      preset: o.a.pr || 'boehmisch', style: o.a.st || 'polka', chordRate: o.a.cr || 'auto', chordOverrides: o.a.co || {},
+      parts: (o.a.pa || []).map(([inst, role, on, given], i) => {
+        const pt = { id: 'p' + Date.now().toString(36) + i, inst, role, on: !!on };
+        if (given && ids.has(given)) pt.given = given;
+        return pt;
+      }),
+    },
   };
 }
 

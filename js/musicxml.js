@@ -2,6 +2,9 @@
 import { mod, splitMeasures, meterInfo, tr, EN } from './music.js';
 
 const STEPS = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 };
+const DYN_TAGS = ['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'fp', 'sf', 'sfz'];
+const ART_IN = { staccato: '.', staccatissimo: '.', tenuto: '-', accent: '>', 'strong-accent': '^' };
+const ART_ORDER = '>^-.U';
 
 export function partsInXml(xmlText) {
   const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
@@ -17,6 +20,7 @@ export function importPart(doc, partId, sourceTransposition) {
   const title = ((doc.querySelector('work-title') || doc.querySelector('movement-title') || {}).textContent || '').trim();
   let div = 1, fifths = 0, mode = 'major', num = 4, den = 4, chromatic = null, tempo = null;
   const notes = []; let pickup = 0, first = true, voice1 = null;
+  let pend = {};
   for (const m of part.querySelectorAll('measure')) {
     let mlen = 0;
     for (const el of m.children) {
@@ -28,6 +32,12 @@ export function importPart(doc, partId, sourceTransposition) {
         const c = el.querySelector('transpose chromatic'); if (c) chromatic = +c.textContent;
       } else if (el.tagName === 'direction') {
         const s = el.querySelector('sound[tempo]'); if (s && !tempo) tempo = Math.round(+s.getAttribute('tempo'));
+        const dy = el.querySelector('dynamics');
+        if (dy) { const t = [...dy.children].map(c => c.tagName).find(t => DYN_TAGS.includes(t)); if (t) pend.dyn = t; }
+        const w = el.querySelector('wedge');
+        if (w) { const ty = w.getAttribute('type'); if (ty === 'crescendo') pend.hp = '<'; else if (ty === 'diminuendo') pend.hp = '>'; else if (ty === 'stop') pend.hpEnd = true; }
+        const wt = [...el.querySelectorAll('words')].map(x => x.textContent.trim().toLowerCase()).join(' ');
+        if (/^cresc/.test(wt)) pend.hp = '<'; else if (/^(dim|decresc)/.test(wt)) pend.hp = '>';
       } else if (el.tagName === 'note') {
         if (el.querySelector('grace') || el.querySelector('chord') || el.querySelector('cue')) continue;
         const v = (el.querySelector('voice') || {}).textContent || '1';
@@ -42,7 +52,15 @@ export function importPart(doc, partId, sourceTransposition) {
           p = { s: oc * 7 + st, a: al };
         }
         const tie = [...el.querySelectorAll('tie')].some(t => t.getAttribute('type') === 'start');
-        notes.push({ p, d: dur, tie: tie && !!p });
+        const n = { p, d: dur, tie: tie && !!p };
+        let art = '';
+        el.querySelectorAll('articulations > *').forEach(a => { if (ART_IN[a.tagName]) art += ART_IN[a.tagName]; });
+        if (el.querySelector('notations fermata')) art += 'U';
+        if (art) n.art = [...new Set(art)].sort((a, b) => ART_ORDER.indexOf(a) - ART_ORDER.indexOf(b)).join('');
+        el.querySelectorAll('notations slur').forEach(sl => { const ty = sl.getAttribute('type'); if (ty === 'start' && p) n.sl = true; if (ty === 'stop') n.slEnd = true; });
+        if (pend.dyn) n.dyn = pend.dyn; if (pend.hp) n.hp = pend.hp; if (pend.hpEnd) n.hpEnd = true;
+        pend = {};
+        notes.push(n);
         mlen += dur;
       }
     }
@@ -88,6 +106,11 @@ export function exportXml(title, meterNum, meterDen, pickup, totalT, tempo, part
       }
       let prevTie = false;
       m.items.forEach(it => {
+        const dirs = [];
+        if (it.hpEnd) dirs.push('<wedge type="stop"/>');
+        if (it.dyn) dirs.push(`<dynamics><${it.dyn}/></dynamics>`);
+        if (it.hp) dirs.push(`<wedge type="${it.hp === '<' ? 'crescendo' : 'diminuendo'}"/>`);
+        dirs.forEach(d => { x += `<direction placement="below"><direction-type>${d}</direction-type></direction>\n`; });
         while (chords.length && chords[0].t <= it.t) {
           const c = chords.shift();
           if (c.t < m.t0) continue;
@@ -104,7 +127,13 @@ export function exportXml(title, meterNum, meterDen, pickup, totalT, tempo, part
         x += '<voice>1</voice>';
         if (it.trip) x += `<type>${TTYPE[it.d] || 'eighth'}</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>`;
         else { const [ty, dots] = TYPE[it.d] || ['quarter', 0]; x += `<type>${ty}</type>` + '<dot/>'.repeat(dots); }
-        if (tieStop || (it.tie && it.p)) x += `<notations>${tieStop ? '<tied type="stop"/>' : ''}${it.tie && it.p ? '<tied type="start"/>' : ''}</notations>`;
+        let nt = (tieStop ? '<tied type="stop"/>' : '') + (it.tie && it.p ? '<tied type="start"/>' : '');
+        if (it.slEnd && it.p) nt += '<slur type="stop" number="1"/>';
+        if (it.sl && it.p) nt += '<slur type="start" number="1"/>';
+        const art = (it.art || '').replace('U', '');
+        if (art && it.p) nt += '<articulations>' + [...art].map(c => ({ '.': '<staccato/>', '-': '<tenuto/>', '>': '<accent/>', '^': '<strong-accent type="up"/>' }[c] || '')).join('') + '</articulations>';
+        if ((it.art || '').includes('U')) nt += '<fermata type="upright"/>';
+        if (nt) x += `<notations>${nt}</notations>`;
         x += '</note>\n';
         prevTie = !!(it.tie && it.p);
       });
