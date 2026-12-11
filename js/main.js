@@ -2,7 +2,7 @@
 import * as M from './music.js';
 import * as A from './arranger.js';
 import { renderStaff } from './notation.js';
-import { Engine, TONES, encodeWav } from './audio.js';
+import { Engine, TONES, encodeWav, canChooseOutput } from './audio.js';
 import * as S from './store.js';
 import { recognize, shrinkImage } from './omr.js';
 import { partsInXml, importPart, exportXml } from './musicxml.js';
@@ -24,7 +24,7 @@ let P = null;
 const st = {
   view: 'noten', selNote: null, arr: null, partView: null, partMode: 'flg', selClip: null, armed: null,
   pps: 60, playhead: 0, playMode: null, playEnd: 0, rec: null, undo: [], redo: [], idb: true,
-  caps: { inArtifact: false, sample: null, downloads: null }, ocrImages: [], staffs: {}, frame: 0,
+  caps: { inArtifact: false, sample: null, downloads: null }, ocrImages: [], staffs: {}, frame: 0, outs: [], calibrating: false,
   snap: S.settings.get('snap', true), metro: S.settings.get('metro', true), countIn: S.settings.get('countIn', true), guideOn: S.settings.get('guide', false),
 };
 const COLORS = { fluegelhorn: '#c8962e', trompete: '#d9a91f', klarinette: '#3f7cac', esklarinette: '#5a95c9', tenorhorn: '#b5652b', bariton: '#8c4a2f', horn: '#5f8a3a', eshorn: '#6f9a48', posaune: '#a83a3a', tuba: '#5b4a8a' };
@@ -203,6 +203,7 @@ function route() {
   }
   const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'noten';
   if (st.playMode && st.playMode !== 'studio' && v !== st.view) stopAll();
+  if (v !== 'studio') releaseMic();
   st.view = v;
   $$('.view').forEach(e => { e.hidden = e.id !== 'v-' + v; });
   $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === v));
@@ -306,7 +307,7 @@ function editNote(act) {
   if (n.p && ['up', 'down', 'sharp', 'flat', 'natural', 'octup', 'octdown', 'rest'].includes(act)) previewNote(n.p);
 }
 async function previewNote(p) {
-  await eng.ensure();
+  await soundReady();
   eng.synthNote(eng.ctx, eng.guide, eng.ctx.currentTime + 0.02, 0.35, M.midi(p) - 2, 'brass', 0.9);
 }
 let textTimer = null, textUndo = false;
@@ -448,7 +449,7 @@ function clickEvents(from, to, ciDur, metroOn) {
 async function playPreview(kind) {
   if (st.playMode) { const was = st.playMode; stopAll(); if (was === kind) return; }
   if (!st.arr && kind !== 'mel') return toast('Erst Noten eingeben');
-  await eng.ensure();
+  await soundReady();
   let events = [];
   if (kind === 'mel') events = partNoteEvents(M.toEvents(P.score.notes), -2, 'brass', 1);
   else if (kind === 'band') for (const p of st.arr.parts) events.push(...partNoteEvents(p.concert, 0, A.INSTR[p.inst].timbre, ROLE_VEL[p.role] || 0.6));
@@ -560,26 +561,132 @@ function syncTracksFromParts() {
   location.hash = '#studio';
 }
 
-// ---------- Studio ----------
-async function refreshInputs() {
-  const sel = $('#inDev');
-  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) { sel.innerHTML = '<option value="">Standard-Mikrofon</option>'; return; }
-  let devs = [];
-  try { devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch (e) { /* ignore */ }
-  const cur = S.settings.get('deviceId', '');
-  sel.innerHTML = '<option value="">Standard-Mikrofon</option>' + devs.filter(d => d.deviceId && d.deviceId !== 'default').map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || 'Mikrofon ' + (i + 1))}</option>`).join('');
-  sel.value = devs.some(d => d.deviceId === cur) ? cur : '';
+// ---------- Studio: Eingang, Ausgang, Latenz ----------
+// Am Handy entscheidet meist das System, wohin der Ton geht. Wo der Browser es kann
+// (AudioContext.setSinkId, z. B. Chrome/Edge am PC), wählt die App das Ausgabegerät direkt;
+// sonst gibt man an, worüber man hört – das bestimmt Latenz-Schätzung, Messanleitung und Tipps.
+const OUT_KINDS = { speaker: 'Lautsprecher (Handy/PC)', wired: 'Kopfhörer mit Kabel', bt: 'Bluetooth-Kopfhörer' };
+const isBT = l => !/wired|kabel|usb/i.test(l || '') && /bluetooth|hands.?free|headset|airpods|buds|\bbt\b|a2dp|hfp/i.test(l || '');
+const kindOf = l => isBT(l) ? 'bt' : /kopfh|headphone|headset|earphone|ohrh|kabel|wired|klinke|line.?out|usb/i.test(l || '') ? 'wired' : 'speaker';
+function outMode() { return canChooseOutput() && st.outs.filter(o => o.id !== 'default').length > 1 ? 'dev' : 'kind'; }
+function outInfo() {
+  const sel = S.settings.get('outSel', '');
+  if (outMode() === 'dev') {
+    const want = sel.startsWith('dev:') ? sel.slice(4) : 'default';
+    const d = st.outs.find(o => o.id === want) || st.outs.find(o => o.id === 'default') || st.outs[0];
+    const label = d.label || 'Standard-Ausgang';
+    return { mode: 'dev', value: 'dev:' + d.id, sink: d.id === 'default' ? '' : d.id, label, kind: kindOf(label), key: 'o:' + label };
+  }
+  const k = sel.startsWith('kind:') && OUT_KINDS[sel.slice(5)] ? sel.slice(5) : 'speaker';
+  return { mode: 'kind', value: 'kind:' + k, sink: '', label: OUT_KINDS[k], kind: k, key: 'k:' + k };
 }
-const isBT = label => /dji|bluetooth|hands.?free|headset|airpods|\bbt\b|wireless/i.test(label || '');
-function latencyKey() { return 'lat:' + ((eng.mic && eng.mic.label) || S.settings.get('deviceId', '') || 'default'); }
-function latency() { const v = S.settings.get(latencyKey(), null); return v != null ? v : (eng.ctx ? eng.defaultLatency() : 0.04); }
+function fillOutSelect(sel) {
+  if (!sel) return;
+  sel.innerHTML = outMode() === 'dev'
+    ? st.outs.map((d, i) => `<option value="dev:${esc(d.id)}">${esc(d.id === 'default' ? 'Systemstandard' + (d.label ? ' – ' + d.label.replace(/^(standard|default)\s*[-–:]\s*/i, '') : '') : d.label || 'Ausgang ' + (i + 1))}</option>`).join('')
+    : Object.entries(OUT_KINDS).map(([k, v]) => `<option value="kind:${k}">${esc(v)}</option>`).join('');
+  sel.value = outInfo().value;
+}
+async function refreshDevices() {
+  let all = [];
+  if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) { try { all = await navigator.mediaDevices.enumerateDevices(); } catch (e) { /* ignore */ } }
+  const ins = all.filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default');
+  const cur = S.settings.get('deviceId', ''), sel = $('#inDev');
+  sel.innerHTML = '<option value="">Standard-Mikrofon</option>' + ins.map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || 'Mikrofon ' + (i + 1))}</option>`).join('');
+  sel.value = ins.some(d => d.deviceId === cur) ? cur : '';
+  const outs = all.filter((d, i) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'communications' && all.findIndex(x => x.kind === d.kind && x.deviceId === d.deviceId) === i).map(d => ({ id: d.deviceId, label: d.label }));
+  if (outs.length && !outs.some(o => o.id === 'default')) outs.unshift({ id: 'default', label: '' });
+  st.outs = outs;
+  await applySink();
+  renderMicState();
+}
+async function applySink() {
+  const o = outInfo();
+  try { await eng.setSink(o.sink); } catch (e) {
+    toast('Dieser Ausgang lässt sich gerade nicht wählen – der Ton kommt aus dem Standardausgang.');
+    try { await eng.setSink(''); } catch (e2) { /* ignore */ }
+  }
+}
+async function changeOutput(v) { S.settings.set('outSel', v); await applySink(); renderMicState(); }
+function btMicWarn() { const sr = eng.mic && eng.mic.settings && eng.mic.settings.sampleRate; return isBT(inName()) || (sr && sr <= 16000); }
+function outHintHtml() {
+  const o = outInfo(), od = eng.outputDelay(), out = [];
+  if (o.mode === 'kind') out.push('Wohin der Ton geht, bestimmt das Gerät selbst (Android: oben herunterwischen → Medienausgabe). Die Auswahl hier sorgt für die passende Latenz.');
+  if (o.kind === 'bt') out.push('Bluetooth-Kopfhörer klingen ca. 0,15–0,3 s verzögert. Einmal <b>Latenz messen</b> – dann liegen deine Aufnahmen trotzdem genau im Takt.');
+  if (od != null && od > 0.001) out.push(`Verzögerung bis zum Ohr laut Browser: ${Math.round(od * 1000)} ms.`);
+  if (btMicWarn()) out.push('<span class="warn"><b>Bluetooth-Mikrofon:</b> Beim Aufnehmen und Messen schaltet das Handy in den Telefon-Modus. Der Ton geht dann zum Mikrofon statt in Lautsprecher oder Kopfhörer, und der Klang ist auf Telefonqualität begrenzt. Besser: DJI-Empfänger per USB-C.</span>');
+  return out.join(' ');
+}
+function renderOutput() {
+  fillOutSelect($('#outDev'));
+  const h = outHintHtml();
+  $('#outHint').innerHTML = h;
+  const dlgSel = document.querySelector('.dlg #adOut'); if (dlgSel) { fillOutSelect(dlgSel); $('.dlg #adHint').innerHTML = h; }
+  const ab = $('#audioBtn'); if (ab) ab.title = 'Ton kommt aus: ' + outInfo().label;
+}
+// Lautsprecher-Probe; keepMic = Mikrofon offen lassen (Test unter Messbedingungen)
+async function testOutput(btn, keepMic) {
+  if (st.rec) return;
+  if (st.playMode) stopAll();
+  if (!keepMic) releaseMic();
+  await eng.ensure(); await applySink();
+  const d = await eng.testTone();
+  if (btn) { btn.disabled = true; setTimeout(() => { btn.disabled = false; }, d * 1000); }
+  renderOutput();
+}
+async function audioDialog() {
+  refreshDevices();
+  await dialog({
+    title: 'Ton & Kopfhörer',
+    html: `<label class="fld">Ton kommt aus<select id="adOut"></select></label>
+      <p><button class="btn" type="button" id="adTest"><svg><use href="#i-play"/></svg>Ton testen</button></p>
+      <p class="small" id="adHint"></p>
+      <details class="tips"><summary>Kein Ton? Tipps für Handy, DJI Mic &amp; Kopfhörer</summary>${$('#audioTips').innerHTML}</details>`,
+    actions: [{ label: 'Fertig', value: true, primary: true }],
+    onOpen: w => {
+      fillOutSelect($('#adOut', w)); $('#adHint', w).innerHTML = outHintHtml();
+      $('#adOut', w).addEventListener('change', e => changeOutput(e.target.value));
+      $('#adTest', w).addEventListener('click', e => testOutput(e.currentTarget));
+    },
+  });
+}
+// Mikrofon schließen, wenn gerade weder aufgenommen noch gemessen wird. Solange ein
+// (Bluetooth-)Mikrofon offen ist, leiten Android & iPhone den Ton oft in den Telefon-Modus um.
+function releaseMic() { if (eng.mic && !st.rec && !st.calibrating) { eng.closeMic(); renderMicState(); } }
+async function soundReady() {
+  releaseMic();
+  await eng.ensure();
+  if (P) { eng.setMaster(P.mix.master); eng.setReverb(P.mix.reverb); }
+  if (eng.sinkError) { eng.sinkError = null; toast('Der gewählte Ausgang ist nicht verfügbar – der Ton kommt aus dem Standardausgang.'); }
+}
+// Latenz gilt immer für ein Paar aus Eingang (Mikrofon) und Ausgang (Lautsprecher/Kopfhörer)
+function inName() {
+  const sel = S.settings.get('deviceId', '') || 'default', names = S.settings.get('micNames', {}) || {};
+  if (eng.mic && eng.mic.label) { if (names[sel] !== eng.mic.label) { names[sel] = eng.mic.label; S.settings.set('micNames', names); } return eng.mic.label; }
+  return names[sel] || (sel === 'default' ? 'Standard-Mikrofon' : 'Mikrofon');
+}
+function latencyKey() { return 'lat:' + inName() + '>' + outInfo().key; }
+function measuredLatency() { const v = S.settings.get(latencyKey(), null); return v != null ? v : S.settings.get('lat:' + inName(), null); }
+function estimatedLatency() {
+  let v = eng.ctx ? eng.defaultLatency() : 0.04;
+  if (outInfo().kind === 'bt') v = Math.max(v, 0.2);
+  if (isBT(inName())) v += 0.08;
+  return v;
+}
+function latency() { const v = measuredLatency(); return v != null ? v : estimatedLatency(); }
 function renderMicState() {
-  const on = !!eng.mic;
+  const on = !!eng.mic, sr = on && eng.mic.settings ? eng.mic.settings.sampleRate : 0;
   $('#micBtn').textContent = on ? 'Mikrofon aus' : 'Mikrofon an';
   $('#micBtn').classList.toggle('on', on);
-  const lab = on ? eng.mic.label || 'Mikrofon' : '';
-  $('#micInfo').innerHTML = on ? `${esc(lab)}${eng.mic.settings.sampleRate ? ` · ${Math.round(eng.mic.settings.sampleRate / 1000)} kHz` : ''}${isBT(lab) ? ' · <b>Bluetooth: bitte Latenz messen</b>' : ''}` : 'Mikrofon ist aus';
-  $('#latVal').textContent = Math.round(latency() * 1000) + ' ms';
+  if (!on) { st.lvl = 0; $('#lvl').style.width = '0%'; $('#lvl').classList.remove('over'); $('#tuner').innerHTML = '<b>–</b> <span>Stimmgerät</span>'; }
+  $('#micInfo').innerHTML = on
+    ? `${esc(eng.mic.label || 'Mikrofon')}${sr ? ` · ${Math.round(sr / 1000)} kHz` : ''}${sr && sr <= 16000 ? ' · <b class="warn">Telefonqualität</b>' : ''}`
+    : 'Mikrofon aus – geht beim Aufnehmen von selbst an';
+  const m = measuredLatency() != null;
+  $('#latVal').textContent = (m ? '' : '≈') + Math.round(latency() * 1000) + ' ms';
+  $('#latBtn').title = m ? `Gemessen für ${inName()} → ${outInfo().label}` : 'Noch nicht gemessen (geschätzt) – tippen zum Messen';
+  $('#latBtn').classList.toggle('todo', !m);
+  renderOutput();
 }
 async function toggleMic(forceOn) {
   if (eng.mic && !forceOn) { eng.closeMic(); renderMicState(); return true; }
@@ -587,7 +694,7 @@ async function toggleMic(forceOn) {
   try {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error('nomedia'), { name: 'NotSupported' });
     await eng.openMic(S.settings.get('deviceId', '') || undefined);
-    await refreshInputs(); renderMicState(); return true;
+    await refreshDevices(); return true;
   } catch (e) {
     const blocked = st.caps.inArtifact || e.name === 'NotAllowedError' || e.name === 'SecurityError' || e.name === 'NotSupported';
     dialog({
@@ -595,34 +702,57 @@ async function toggleMic(forceOn) {
       html: st.caps.inArtifact
         ? `<p>In Claude darf die Seite nicht aufs Mikrofon zugreifen. Aufgenommen wird im Aufnahme-Studio – dein Stück wird mitgenommen.</p><p><a class="btn primary" href="${esc(st.handoff || APP_URL)}" target="_blank" rel="noopener">Im Aufnahme-Studio öffnen</a></p><p class="muted">Alternativ kannst du hier Aufnahmen aus einer Rekorder-App importieren.</p>`
         : blocked ? '<p>Der Browser hat den Mikrofonzugriff verweigert. Erlaube das Mikrofon in den Seiteneinstellungen (Schloss-Symbol neben der Adresse) und versuche es erneut.</p>'
-          : `<p>${esc(e.message || e.name)}</p><p>Ist das DJI Mic Mini verbunden? Bei Bluetooth: in den Bluetooth-Einstellungen des Geräts koppeln, dann hier „Standard-Mikrofon“ oder den Eintrag des Mikrofons wählen.</p>`,
+          : `<p>${esc(e.message || e.name)}</p><p>Ist das DJI Mic Mini verbunden? Mit Empfänger: Empfänger in den USB-C-Anschluss stecken. Bei Bluetooth: erst in den Bluetooth-Einstellungen koppeln. Dann hier unter „Eingang“ das Mikrofon wählen.</p>`,
     });
     return false;
   }
 }
 async function calibrate() {
+  if (st.rec) return;
+  stopAll();
+  const micWasOn = !!eng.mic;
   const ok = await toggleMic(true); if (!ok) return;
+  const done = () => { st.calibrating = false; if (!micWasOn) eng.closeMic(); renderMicState(); };
+  const o = outInfo(), key = latencyKey(), prev = measuredLatency();
+  const where = o.kind === 'speaker'
+    ? '<li>Lautstärke hoch und das Mikrofon (den Sender) <b>direkt vor den Lautsprecher</b> legen, ca. 5 cm.</li>'
+    : `<li>Lautstärke hoch und <b>einen ${o.kind === 'bt' ? 'Bluetooth-' : ''}Ohrhörer bzw. eine Kopfhörer-Muschel direkt ans Mikrofon</b> (den Sender) halten.</li>`;
   const go = await dialog({
     title: 'Latenz messen',
-    html: `<p>Die App spielt 8 Klicks und misst, wann sie im Mikrofon ankommen. So passen deine Aufnahmen genau zu den anderen Spuren.</p>
-      <ol><li><b>Ohne Kopfhörer:</b> Lautsprecher laut stellen, Mikrofon in die Nähe halten.</li><li><b>Mit Kopfhörer:</b> spiele auf jeden Klick einen ganz kurzen, kräftigen Ton (gestoßen).</li></ol>
-      <p class="muted">Aktuell: ${Math.round(latency() * 1000)} ms</p>`,
+    html: `<p>Die App spielt 8 Klicks und misst, wann sie im Mikrofon ankommen. So liegen deine Aufnahmen genau im Takt – auch mit Bluetooth-Kopfhörern.</p>
+      <p class="small">Gemessen wird für: <b>${esc(inName())}</b> → <b>${esc(o.label)}</b>${o.mode === 'kind' ? ' (änderbar unter „Ton kommt aus“)' : ''}</p>
+      <ol>${where}<li>Kurz prüfen: <button class="btn sm" type="button" id="calTest">Ton testen</button> – hörst du Klick und Fanfare?</li><li>„Messung starten“ und ein paar Sekunden ruhig sein.</li></ol>
+      <p class="muted small">Kein Ton beim Test? Dann schickt das Handy den Ton bei offenem Mikrofon woanders hin – siehe „Kein Ton? Tipps“ im Studio. Bisher: ${prev != null ? Math.round(prev * 1000) + ' ms (gemessen)' : '≈' + Math.round(latency() * 1000) + ' ms (geschätzt)'}</p>`,
     actions: [{ label: 'Abbrechen', value: false }, { label: 'Messung starten', value: true, primary: true }],
+    onOpen: w => $('#calTest', w).addEventListener('click', e => testOutput(e.currentTarget, true)),
   });
-  if (!go) return;
+  if (!go) { done(); return; }
+  st.calibrating = true;
   toast('Messung läuft … bitte ruhig sein', 6000);
-  try {
-    const r = await eng.calibrate();
-    if (r.latency == null) { dialog({ title: 'Keine Klicks gefunden', html: `<p>Nur ${r.found} von 8 Klicks wurden erkannt. Bitte lauter stellen oder näher ans Mikrofon gehen und erneut messen.</p>` }); return; }
-    const ms = Math.round(r.latency * 1000);
-    const take = await dialog({ title: 'Latenz gemessen', html: `<p class="big">${ms} ms</p><p class="muted">${r.found} von 8 Klicks erkannt.</p>`, actions: [{ label: 'Verwerfen', value: false }, { label: 'Übernehmen', value: true, primary: true }] });
-    if (take) { S.settings.set(latencyKey(), r.latency); renderMicState(); }
-  } catch (e) { dialog({ title: 'Messung fehlgeschlagen', html: `<p>${esc(e.message || e)}</p>` }); }
+  let r;
+  try { r = await eng.calibrate(); } catch (e) { done(); dialog({ title: 'Messung fehlgeschlagen', html: `<p>${esc(e.message || e)}</p>` }); return; }
+  done();
+  if (r.latency == null) {
+    dialog({
+      title: 'Keine Klicks gefunden',
+      html: `<p>Nur ${r.found} von 8 Klicks kamen im Mikrofon an.</p><ul class="small">
+        <li>Lauter stellen bzw. Lautsprecher oder Ohrhörer näher ans Mikrofon.</li>
+        ${r.found === 0 ? '<li><b>Gar nichts zu hören?</b> Dann leitet das Handy den Ton bei offenem Mikrofon woanders hin – typisch, wenn das Mikrofon per Bluetooth direkt mit dem Handy verbunden ist (Telefon-Modus) oder wenn Android den Ton zum USB-Empfänger schickt. Lösungen stehen unter „Kein Ton? Tipps“.</li>' : ''}
+        <li>Notfalls von Hand eintragen (Latenz-Knopf): Bluetooth-Kopfhörer ca. 200–300 ms, Kabel oder Lautsprecher ca. 30–100 ms.</li></ul>`,
+    });
+    return;
+  }
+  const ms = Math.round(r.latency * 1000);
+  const take = await dialog({ title: 'Latenz gemessen', html: `<p class="big">${ms} ms</p><p class="muted">${r.found} von 8 Klicks erkannt · ${esc(inName())} → ${esc(o.label)}</p>`, actions: [{ label: 'Verwerfen', value: false }, { label: 'Übernehmen', value: true, primary: true }] });
+  if (take) { S.settings.set(key, r.latency); renderMicState(); toast('Latenz gespeichert'); }
 }
 async function editLatency() {
+  const m = measuredLatency() != null;
   const v = await dialog({
-    title: 'Latenz einstellen',
-    html: `<label class="fld">Verzögerung in Millisekunden<input type="number" id="latIn" inputmode="numeric" min="0" max="1000" value="${Math.round(latency() * 1000)}"></label><p class="muted">Wird von jeder neuen Aufnahme abgezogen. Bluetooth liegt oft bei 150–300 ms, USB bei 10–40 ms.</p>`,
+    title: 'Latenz',
+    html: `<p class="small">Für <b>${esc(inName())}</b> → <b>${esc(outInfo().label)}</b> · ${m ? 'gemessen' : 'noch nicht gemessen, geschätzt'}</p>
+      <label class="fld">Verzögerung in Millisekunden<input type="number" id="latIn" inputmode="numeric" min="0" max="1000" value="${Math.round(latency() * 1000)}"></label>
+      <p class="muted small">Wird von jeder neuen Aufnahme abgezogen, damit sie genau zu den anderen Spuren passt. Am genauesten ist „Messen“. Richtwerte: Bluetooth-Kopfhörer 200–300 ms, Kabel oder Lautsprecher 30–100 ms.</p>`,
     actions: [{ label: 'Messen …', value: 'measure' }, { label: 'Abbrechen', value: null }, { label: 'Übernehmen', primary: true, value: w => +$('#latIn', w).value }],
   });
   if (v === 'measure') return calibrate();
@@ -633,7 +763,7 @@ function renderStudio(full) {
   $('#oMetro').checked = st.metro; $('#oCount').checked = st.countIn; $('#oGuide').checked = st.guideOn; $('#oSnap').checked = st.snap;
   $('#mixRev').value = P.mix.reverb; $('#mixMaster').value = P.mix.master;
   $('#tempoInfo').textContent = `${P.score.num}/${P.score.den} · ♩ ${P.score.tempo}`;
-  if (full) refreshInputs();
+  if (full) refreshDevices();
   renderMicState();
   renderRecNotes(); renderTimeline(); renderClipBar(); updateTransportInfo();
 }
@@ -758,8 +888,7 @@ function guideEvents(tr) {
 async function studioPlay() {
   if (st.playMode === 'studio') { stopAll(); return; }
   stopAll();
-  await eng.ensure();
-  eng.setMaster(P.mix.master); eng.setReverb(P.mix.reverb);
+  await soundReady();
   const from = st.playhead, end = Math.max(projectEnd(), scoreTotalT() * spt());
   const events = [...clickEvents(from, end, 0, st.metro), ...guideEvents(armedTrack()).filter(e => e.t + e.dur > from)];
   const missing = eng.play({ tracks: tracksForEngine(), fromPos: from, events });
@@ -774,6 +903,7 @@ async function startRecording() {
     tr = addTrack('Flügelhorn'); st.armed = P.ui.armed = tr.id; renderTimeline();
   }
   stopAll();
+  const micWasOn = !!eng.mic;
   const ok = await toggleMic(true); if (!ok) return;
   await eng.ensure();
   eng.setMaster(P.mix.master); eng.setReverb(P.mix.reverb);
@@ -783,7 +913,7 @@ async function startRecording() {
   const events = [...clickEvents(from, end, ci, st.metro), ...guideEvents(tr).filter(e => e.t + e.dur > from)];
   eng.startCapture();
   eng.play({ tracks: tracksForEngine(tr.id), fromPos: from, preroll: ci, events });
-  st.rec = { trackId: tr.id, from, T0: eng.T0, lat: latency() };
+  st.rec = { trackId: tr.id, from, T0: eng.T0, lat: latency(), micWasOn };
   st.playMode = 'studio'; st.playEnd = Infinity;
   $('#recbox').hidden = false;
   updatePlayButtons();
@@ -792,6 +922,8 @@ async function finishRecording() {
   const rec = st.rec; st.rec = null;
   eng.stop(); st.playMode = null;
   const cap = await eng.stopCapture();
+  // Mikrofon wieder schließen, damit der Ton danach wieder normal (Lautsprecher/Kopfhörer) kommt
+  if (!rec.micWasOn) { eng.closeMic(); renderMicState(); }
   $('#recbox').hidden = true;
   updatePlayButtons();
   if (!cap || cap.data.length < cap.sr * 0.3) { toast('Aufnahme zu kurz'); return; }
@@ -884,7 +1016,7 @@ async function poolDialog() {
       const b = e.target.closest('[data-pool]'); if (!b) return;
       const id = b.closest('[data-src]').dataset.src, s = P.sources[id];
       if (b.dataset.pool === 'play') {
-        stopAll(); await eng.ensure();
+        stopAll(); await soundReady();
         eng.play({ tracks: [{ id: 'pv', vol: 1, pan: 0, shift: 0, tone: 'neutral', clips: [{ srcId: id, start: 0, offset: 0, dur: s.dur }] }], fromPos: 0 });
         st.playMode = 'pool'; st.playEnd = s.dur;
       } else if (b.dataset.pool === 'ins') {
@@ -1192,7 +1324,12 @@ function bind() {
   $('#inDev').addEventListener('change', async e => { S.settings.set('deviceId', e.target.value); if (eng.mic) { eng.closeMic(); await toggleMic(true); } renderMicState(); });
   $('#micBtn').addEventListener('click', () => toggleMic());
   $('#latBtn').addEventListener('click', editLatency);
-  if (navigator.mediaDevices && 'ondevicechange' in navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', refreshInputs);
+  $('#outDev').addEventListener('change', e => changeOutput(e.target.value));
+  $('#outTest').addEventListener('click', e => testOutput(e.currentTarget));
+  $('#audioBtn').addEventListener('click', audioDialog);
+  $('#tipsStudio').innerHTML = $('#audioTips').innerHTML;
+  if (navigator.mediaDevices && 'ondevicechange' in navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', refreshDevices);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseMic(); });
   const opt = (id, key, prop) => $(id).addEventListener('change', e => { st[prop] = e.target.checked; S.settings.set(key, st[prop]); if (prop === 'guideOn') renderRecNotes(); });
   opt('#oMetro', 'metro', 'metro'); opt('#oCount', 'countIn', 'countIn'); opt('#oGuide', 'guide', 'guideOn'); opt('#oSnap', 'snap', 'snap');
   $('#zoomIn').addEventListener('click', () => { st.pps = Math.min(400, st.pps * 1.5); renderTimeline(); });
@@ -1297,6 +1434,7 @@ async function boot() {
   if (!p && !incoming) { p = demoProject(); await saveNow(p); }
   await openProject(p || blankProject('Neues Stück'));
   route();
+  refreshDevices();
   requestAnimationFrame(loop);
   if (!st.caps.inArtifact && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
 }

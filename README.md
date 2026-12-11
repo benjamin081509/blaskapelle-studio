@@ -27,6 +27,12 @@ Das Aufnahme-Studio lässt sich als App installieren (Android/PC: Menü → „A
 - Nach jedem Gerätewechsel im Studio **Latenz messen**, damit die Spuren genau übereinanderliegen.
 - Kopfhörer benutzen, sonst nimmt das Mikrofon die anderen Spuren mit auf.
 
+## Ton & Kopfhörer
+
+- **„Ton kommt aus“** (Studio und Lautsprecher-Knopf oben rechts): Wo der Browser es kann (z. B. Chrome/Edge am PC), wählt die App das Ausgabegerät direkt. Am Handy bestimmt meist das System den Ausgang (Android: Schnelleinstellungen → Medienausgabe); dort gibst du an, worüber du hörst (Lautsprecher, Kabel- oder Bluetooth-Kopfhörer).
+- Die **Latenz wird pro Kombination aus Mikrofon und Ausgang** gespeichert. Ungemessene Werte sind geschätzt (≈). Bluetooth-Kopfhörer sind ca. 0,15–0,3 s verzögert – nach der Messung (Ohrhörer direkt ans Mikrofon halten) liegen die Aufnahmen trotzdem genau im Takt.
+- Das **Mikrofon ist nur beim Aufnehmen und Messen offen**. Solange ein (Bluetooth-)Mikrofon offen ist, schalten Handys oft in den Telefon-Modus und schicken den Ton zum Mikrofon statt in Lautsprecher oder Kopfhörer.
+
 ## Entwickeln
 
 ```

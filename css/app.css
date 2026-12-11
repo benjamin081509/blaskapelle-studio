@@ -170,6 +170,18 @@ textarea { width: 100%; font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, Cons
 .tuner b { font: 700 1.15rem var(--font-t); margin-right: 4px; }
 .tuner .ok { color: #3d8f4f; font-weight: 700; }
 .opts { margin-top: 4px; }
+.outrow { margin-top: 8px; align-items: flex-end; }
+.outrow .fld { margin-bottom: 0; }
+.outhint { margin: 6px 0 4px; }
+.outhint:empty { display: none; }
+#latBtn.todo b { color: var(--warn); }
+details.tips { margin: 6px 0 2px; font-size: .88rem; }
+details.tips summary { cursor: pointer; font-weight: 600; color: var(--muted); padding: 4px 0; }
+details.tips ul { margin: 6px 0 0; padding-left: 18px; }
+details.tips li { margin-bottom: 6px; }
+.hbtn { flex: none; width: 40px; height: 40px; border-radius: 10px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.08); color: #f3efe2; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.hbtn:hover { background: rgba(255,255,255,.16); }
+.hbtn svg { width: 22px; height: 22px; }
 .recnotes .small { margin: 0 0 6px; }
 .transport { position: sticky; top: var(--toph, 60px); z-index: 12; display: flex; align-items: center; gap: 8px; padding: 8px 10px; background: var(--loden); color: #f3efe2; border-radius: 14px 14px 0 0; flex-wrap: wrap; }
 .tbtn { width: 48px; height: 48px; border-radius: 50%; border: 0; display: inline-flex; align-items: center; justify-content: center; background: rgba(255,255,255,.12); color: #fff; cursor: pointer; }

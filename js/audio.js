@@ -87,22 +87,55 @@ export function detectPitch(x, sr) {
   return null;
 }
 
+// iPhone/iPad (Safari): Audio-Sitzung passend setzen – „playback“ spielt auch bei
+// Stummschalter über den Lautsprecher, „play-and-record“ während das Mikrofon offen ist.
+function audioSession(type) {
+  try { if (navigator.audioSession && navigator.audioSession.type !== type) navigator.audioSession.type = type; } catch (e) { /* ignore */ }
+}
+export const canChooseOutput = () => typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype;
+
 export class Engine {
   constructor() {
     this.ctx = null; this.bank = new Map(); this.proc = new Map(); this.jobs = new Map(); this.jobId = 0;
     this.live = []; this.trackNodes = new Map(); this.mic = null; this.cap = null; this.playing = false;
-    this.onProgress = null;
+    this.onProgress = null; this.sinkId = ''; this.sinkError = null; this.wantFresh = false;
   }
   async ensure() {
+    // Nach dem Schließen des Mikrofons einen frischen AudioContext anlegen: Android hat die
+    // Ausgabe während der Aufnahme evtl. in den Telefon-Modus (Bluetooth-Headset) gelegt.
+    if (this.ctx && this.wantFresh && !this.mic && !this.playing && !this.cap) {
+      const old = this.ctx; this.ctx = null; this.wantFresh = false; this.workletLoaded = false;
+      this.trackNodes.clear(); this.live = [];
+      try { old.close(); } catch (e) { /* ignore */ }
+    }
     if (!this.ctx) {
+      if (!this.mic) audioSession('playback');
       const AC = window.AudioContext || window.webkitAudioContext;
       this.ctx = new AC({ latencyHint: 'interactive' });
       this.graph = this.buildGraph(this.ctx, this.ctx.destination);
       this.metro = this.ctx.createGain(); this.metro.gain.value = 0.6; this.metro.connect(this.ctx.destination);
       this.guide = this.ctx.createGain(); this.guide.gain.value = 0.8; this.guide.connect(this.ctx.destination);
+      if (this.sinkId && typeof this.ctx.setSinkId === 'function') {
+        try { await this.ctx.setSinkId(this.sinkId); this.sinkError = null; } catch (e) { this.sinkError = e; this.sinkId = ''; }
+      }
     }
     if (this.ctx.state !== 'running') { try { await this.ctx.resume(); } catch (e) { /* ignore */ } }
     return this.ctx;
+  }
+  // Ausgabegerät wählen ('' = Systemstandard). Wirkt sofort, falls schon ein Context läuft.
+  async setSink(id) {
+    this.sinkId = id || '';
+    if (this.ctx && typeof this.ctx.setSinkId === 'function' && this.ctx.sinkId !== this.sinkId) await this.ctx.setSinkId(this.sinkId);
+  }
+  // Vom Browser gemeldete Verzögerung bis zum Lautsprecher/Kopfhörer (Sekunden)
+  outputDelay() { const c = this.ctx; return c ? (c.baseLatency || 0) + (c.outputLatency || 0) : null; }
+  // Kurzer Probeton (Klick + kleine Fanfare), um den Ausgang zu prüfen
+  async testTone() {
+    await this.ensure();
+    const ctx = this.ctx, t = ctx.currentTime + 0.08;
+    this.click(t, true);
+    [58, 62, 65, 70].forEach((m, i) => this.synthNote(ctx, this.guide, t + 0.3 + i * 0.16, i === 3 ? 0.5 : 0.16, m, 'brass', 0.9));
+    return 1.4;
   }
   get sr() { return this.ctx ? this.ctx.sampleRate : 48000; }
   buildGraph(ctx, dest) {
@@ -170,7 +203,9 @@ export class Engine {
     this.closeMic();
     const audio = { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 1 } };
     if (deviceId) audio.deviceId = { exact: deviceId };
-    const stream = await navigator.mediaDevices.getUserMedia({ audio });
+    audioSession('play-and-record');
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio }); } catch (e) { audioSession('playback'); throw e; }
     const ctx = this.ctx, src = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser(); analyser.fftSize = 2048; src.connect(analyser);
     let node, kind;
@@ -204,8 +239,9 @@ export class Engine {
   closeMic() {
     if (!this.mic) return;
     this.mic.stream.getTracks().forEach(t => t.stop());
-    try { this.mic.src.disconnect(); this.mic.node.disconnect(); this.mic.sink.disconnect(); } catch (e) { /* ignore */ }
-    this.mic = null;
+    try { this.mic.src.disconnect(); this.mic.node.disconnect(); this.mic.sink.disconnect(); this.mic.analyser.disconnect(); } catch (e) { /* ignore */ }
+    this.mic = null; this.wantFresh = true;
+    audioSession('playback');
   }
   startCapture() {
     if (!this.mic) throw new Error('Kein Mikrofon');
