@@ -87,6 +87,14 @@ export function detectPitch(x, sr) {
   return null;
 }
 
+// Zeitpunkt im Wort, an dem die Lautstärke erstmals die Hälfte erreicht (≈ Vokalbeginn)
+function voiceCenter(ab) {
+  const x = ab.getChannelData(0), hop = Math.max(1, Math.round(ab.sampleRate * 0.005)), env = [];
+  for (let i = 0; i + hop <= x.length; i += hop) { let s = 0; for (let j = i; j < i + hop; j++) s += x[j] * x[j]; env.push(Math.sqrt(s / hop)); }
+  const mx = Math.max(...env, 1e-9), k = env.findIndex(e => e >= mx * 0.5);
+  return Math.max(0, k) * hop / ab.sampleRate;
+}
+
 // iPhone/iPad (Safari): Audio-Sitzung passend setzen – „playback“ spielt auch bei
 // Stummschalter über den Lautsprecher, „play-and-record“ während das Mikrofon offen ist.
 function audioSession(type) {
@@ -115,6 +123,7 @@ export class Engine {
       this.graph = this.buildGraph(this.ctx, this.ctx.destination);
       this.metro = this.ctx.createGain(); this.metro.gain.value = 0.6; this.metro.connect(this.ctx.destination);
       this.guide = this.ctx.createGain(); this.guide.gain.value = 0.8; this.guide.connect(this.ctx.destination);
+      this.voice = this.ctx.createGain(); this.voice.gain.value = 0.85; this.voice.connect(this.ctx.destination);
       if (this.sinkId && typeof this.ctx.setSinkId === 'function') {
         try { await this.ctx.setSinkId(this.sinkId); this.sinkError = null; } catch (e) { this.sinkError = e; this.sinkId = ''; }
       }
@@ -324,7 +333,8 @@ export class Engine {
       if (when > horizon) break;
       this.evIdx++;
       if (when < ctx.currentTime - 0.02) continue;
-      if (ev.type === 'click') this.click(when, ev.accent);
+      if (ev.type === 'click') this.click(when, ev.accent, ev.soft);
+      else if (ev.type === 'say') this.say(when, ev.n, ev.rate);
       else this.synthNote(ctx, this.guide, when, ev.dur, ev.midi, ev.timbre, ev.vel, true);
     }
   }
@@ -332,13 +342,41 @@ export class Engine {
   stop() {
     clearInterval(this.timer); this.timer = null;
     for (const n of this.live) { try { n.stop(); } catch (e) { /* ignore */ } }
-    this.live = []; this.trackNodes.clear(); this.playing = false;
+    this.live = []; this.trackNodes.clear(); this.playing = false; this.lastSay = null;
   }
-  click(when, accent) {
+  click(when, accent, soft) {
     const ctx = this.ctx, o = ctx.createOscillator(), g = ctx.createGain();
     o.type = 'square'; o.frequency.value = accent ? 1760 : 1175;
-    g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime(accent ? 0.55 : 0.35, when + 0.002); g.gain.exponentialRampToValueAtTime(0.001, when + 0.05);
+    g.gain.setValueAtTime(0, when); g.gain.linearRampToValueAtTime((accent ? 0.55 : 0.35) * (soft ? 0.5 : 1), when + 0.002); g.gain.exponentialRampToValueAtTime(0.001, when + 0.05);
     o.connect(g); g.connect(this.metro); o.start(when); o.stop(when + 0.06); this.live.push(o);
+  }
+  // Gesprochene Zahlen fürs Einzählen laden (einmalig). src: { 1: base64-MP3, … }
+  async loadVoice(src) {
+    if (this.voiceBufs) return true;
+    await this.ensure();
+    const bufs = {};
+    await Promise.all(Object.entries(src).map(async ([k, b64]) => {
+      try {
+        const bin = atob(b64), u = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+        const ab = await this.ctx.decodeAudioData(u.buffer);
+        bufs[k] = { ab, pc: voiceCenter(ab) };
+      } catch (e) { /* ohne dieses Wort */ }
+    }));
+    if (Object.keys(bufs).length) this.voiceBufs = bufs;
+    return !!this.voiceBufs;
+  }
+  // Wort so starten, dass sein Vokal (der hörbare „Schlag“) genau auf when fällt
+  say(when, n, rate = 1) {
+    const v = this.voiceBufs && this.voiceBufs[n]; if (!v) return;
+    const ctx = this.ctx, src = ctx.createBufferSource(), g = ctx.createGain();
+    src.buffer = v.ab; src.playbackRate.value = rate;
+    const start = Math.max(ctx.currentTime, when - v.pc / rate);
+    const p = this.lastSay;
+    if (p && p.end > start) { p.g.gain.setValueAtTime(1, Math.max(ctx.currentTime, start - 0.025)); p.g.gain.linearRampToValueAtTime(0, start); }
+    src.connect(g); g.connect(this.voice); src.start(start);
+    this.lastSay = { g, end: start + v.ab.duration / rate };
+    this.live.push(src);
   }
   synthNote(ctx, dest, when, dur, m, timbre = 'brass', vel = 1, keep) {
     const T = TIMBRE[timbre] || TIMBRE.brass, f = 440 * Math.pow(2, (m - 69) / 12);

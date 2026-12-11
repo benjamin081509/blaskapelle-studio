@@ -7,6 +7,7 @@ import * as S from './store.js';
 import { recognize, shrinkImage } from './omr.js';
 import { partsInXml, importPart, exportXml } from './musicxml.js';
 import { encodePiece, decodePiece, codeKey, findCode } from './share.js';
+import { VOICE, planCountIn, countEvents, beatIndex } from './countin.js';
 
 // Adressen: Aufnahme-Studio (eigene Webseite, Mikrofon erlaubt) und Claude-Ansicht (Notenerkennung ohne Schlüssel)
 const APP_URL = typeof __APP_URL__ !== 'undefined' ? __APP_URL__ : '';
@@ -25,7 +26,10 @@ const st = {
   view: 'noten', selNote: null, arr: null, partView: null, partMode: 'flg', selClip: null, armed: null,
   pps: 60, playhead: 0, playMode: null, playEnd: 0, rec: null, undo: [], redo: [], idb: true,
   caps: { inArtifact: false, sample: null, downloads: null }, ocrImages: [], staffs: {}, frame: 0, outs: [], calibrating: false,
-  snap: S.settings.get('snap', true), metro: S.settings.get('metro', true), countIn: S.settings.get('countIn', true), guideOn: S.settings.get('guide', false),
+  snap: S.settings.get('snap', true), metro: S.settings.get('metro', true), guideOn: S.settings.get('guide', false),
+  // Aufnahme-Start: Zeit zum Bereitmachen (s), Einzählen (Takte), mit gesprochenen Zahlen
+  prep: S.settings.get('prep', 3), ciBars: S.settings.get('ciBars', S.settings.get('countIn', true) ? 2 : 0), ciVoice: S.settings.get('ciVoice', true),
+  lastTake: null, cpv: null, wake: null, stageKey: '', playFrom: 0, beatShown: -2,
 };
 const COLORS = { fluegelhorn: '#c8962e', trompete: '#d9a91f', klarinette: '#3f7cac', esklarinette: '#5a95c9', tenorhorn: '#b5652b', bariton: '#8c4a2f', horn: '#5f8a3a', eshorn: '#6f9a48', posaune: '#a83a3a', tuba: '#5b4a8a' };
 const PANS = { fluegelhorn: -0.2, trompete: 0.35, klarinette: -0.45, esklarinette: -0.55, tenorhorn: 0.15, bariton: 0.25, horn: -0.3, eshorn: -0.3, posaune: 0.45, tuba: 0 };
@@ -171,8 +175,9 @@ function pushUndo() {
   st.undo.push(JSON.stringify({ score: P.score, arr: P.arr, tracks: P.tracks, name: P.name }));
   if (st.undo.length > 80) st.undo.shift();
   st.redo = [];
+  st.lastTake = null;   // jede weitere Änderung schließt die „Aufnahme gespeichert“-Leiste
 }
-function restore(snap) { const o = JSON.parse(snap); Object.assign(P, o); recalc(); renderView(st.view, true); dirty(); }
+function restore(snap) { const o = JSON.parse(snap); Object.assign(P, o); st.lastTake = null; recalc(); renderView(st.view, true); dirty(); }
 function undo() { if (!st.undo.length) return toast('Nichts rückgängig zu machen'); st.redo.push(JSON.stringify({ score: P.score, arr: P.arr, tracks: P.tracks, name: P.name })); restore(st.undo.pop()); }
 function redo() { if (!st.redo.length) return; st.undo.push(JSON.stringify({ score: P.score, arr: P.arr, tracks: P.tracks, name: P.name })); restore(st.redo.pop()); }
 
@@ -186,7 +191,7 @@ async function openProject(p) {
   stopAll();
   P = p; P.ui = P.ui || {}; P.mix = P.mix || { master: 0.9, reverb: 0.25 }; P.sources = P.sources || {};
   P.score.extra = P.score.extra || [];
-  st.undo = []; st.redo = []; st.selNote = null; st.selClip = null; st.playhead = 0;
+  st.undo = []; st.redo = []; st.selNote = null; st.selClip = null; st.playhead = 0; st.lastTake = null;
   st.armed = P.tracks.find(t => t.id === P.ui.armed) ? P.ui.armed : null;
   $('#projName').value = P.name;
   recalc();
@@ -704,8 +709,9 @@ function updatePlayButtons() {
   $('#tRec').classList.toggle('on', !!st.rec);
 }
 function stopAll() {
-  if (st.rec) { finishRecording(); return; }
-  eng.stop(); st.playMode = null;
+  if (st.rec) { stopRecording(); return; }
+  eng.stop(); st.playMode = null; st.cpv = null;
+  if (!st.rec) wakeLock(false);
   for (const k in st.staffs) if (st.staffs[k]) st.staffs[k].setCursor(null);
   if ($('#tPlay')) updatePlayButtons();
 }
@@ -803,7 +809,7 @@ function syncTracksFromParts() {
   if (!st.armed && P.tracks[0]) st.armed = P.ui.armed = P.tracks[0].id;
   dirty();
   toast(added ? `${added} Spuren angelegt` : 'Spuren sind aktuell');
-  location.hash = '#studio';
+  if (st.view === 'studio') renderStudio(); else location.hash = '#studio';
 }
 
 // ---------- Studio: Eingang, Ausgang, Latenz ----------
@@ -921,16 +927,18 @@ function estimatedLatency() {
 function latency() { const v = measuredLatency(); return v != null ? v : estimatedLatency(); }
 function renderMicState() {
   const on = !!eng.mic, sr = on && eng.mic.settings ? eng.mic.settings.sampleRate : 0;
-  $('#micBtn').textContent = on ? 'Mikrofon aus' : 'Mikrofon an';
-  $('#micBtn').classList.toggle('on', on);
+  $('#micBtn').textContent = on ? 'Test beenden' : 'Mikrofon testen';
+  $('#micBtn').classList.toggle('on', on && !st.rec);
+  $('#micBtn').disabled = !!st.rec;
   if (!on) { st.lvl = 0; $('#lvl').style.width = '0%'; $('#lvl').classList.remove('over'); $('#tuner').innerHTML = '<b>–</b> <span>Stimmgerät</span>'; }
   $('#micInfo').innerHTML = on
     ? `${esc(eng.mic.label || 'Mikrofon')}${sr ? ` · ${Math.round(sr / 1000)} kHz` : ''}${sr && sr <= 16000 ? ' · <b class="warn">Telefonqualität</b>' : ''}`
-    : 'Mikrofon aus – geht beim Aufnehmen von selbst an';
-  const m = measuredLatency() != null;
-  $('#latVal').textContent = (m ? '' : '≈') + Math.round(latency() * 1000) + ' ms';
-  $('#latBtn').title = m ? `Gemessen für ${inName()} → ${outInfo().label}` : 'Noch nicht gemessen (geschätzt) – tippen zum Messen';
-  $('#latBtn').classList.toggle('todo', !m);
+    : 'Aus – geht beim Aufnehmen von selbst an. Pegel und Stimmgerät: „Mikrofon testen“.';
+  const m = measuredLatency() != null, ms = Math.round(latency() * 1000);
+  $('#latVal').textContent = (m ? '' : '≈ ') + ms + ' ms';
+  $('#latNote').textContent = m ? `gemessen für ${inName()} → ${outInfo().label}` : 'geschätzt – einmal messen, dann liegen die Spuren genau übereinander';
+  $('.latrow').classList.toggle('todo', !m);
+  $('#micSum').innerHTML = `<span>${esc(inName())}</span><span>${esc(outInfo().label)}</span><span class="${m ? '' : 'warn'}">Latenz ${m ? '' : '≈'}${ms} ms${m ? '' : ' · messen!'}</span>`;
   renderOutput();
 }
 async function toggleMic(forceOn) {
@@ -1005,23 +1013,65 @@ async function editLatency() {
 }
 
 function renderStudio(full) {
-  $('#oMetro').checked = st.metro; $('#oCount').checked = st.countIn; $('#oGuide').checked = st.guideOn; $('#oSnap').checked = st.snap;
+  $('#oMetro').checked = st.metro; $('#oGuide').checked = st.guideOn; $('#oSnap').checked = st.snap;
   $('#mixRev').value = P.mix.reverb; $('#mixMaster').value = P.mix.master;
-  $('#tempoInfo').textContent = `${P.score.num}/${P.score.den} · ♩ ${P.score.tempo}`;
-  if (full) refreshDevices();
-  renderMicState();
-  renderRecNotes(); renderTimeline(); renderClipBar(); updateTransportInfo();
+  if (full) { refreshDevices(); $('#micBox').open = S.settings.get('micOpen', window.innerWidth > 1000); }
+  renderMicState(); renderRecSettings();
+  renderRecParts(); renderRecNotes(); renderTimeline(); renderClipBar(); updateTransportInfo();
+  renderStage(true);
 }
 function armedTrack() { return P.tracks.find(t => t.id === st.armed) || null; }
+function partOf(tr) { return tr && tr.partId && st.arr ? st.arr.parts.find(p => p.id === tr.partId) : null; }
+const barsWord = n => n === 1 ? '1 Takt' : `${n} Takte`;
+// Stimmen-Auswahl über den Noten: welche Spur wird aufgenommen, welche sind schon fertig
+function renderRecParts() {
+  const host = $('#recParts'), prog = $('#recProgress');
+  if (!P.tracks.length) {
+    host.innerHTML = `<div class="rc-empty"><span class="muted small">Noch keine Spuren.</span>${st.arr ? '<button class="btn sm primary" type="button" data-rp="sync">Spuren aus Stimmen anlegen</button>' : ''}<button class="btn sm" type="button" data-rp="add">Freie Spur</button></div>`;
+    prog.textContent = ''; return;
+  }
+  host.innerHTML = P.tracks.map(tr => {
+    const on = tr.id === st.armed, done = tr.clips.length > 0;
+    return `<button type="button" class="rchip${on ? ' on' : ''}${done ? ' done' : ''}" data-rp="arm" data-id="${tr.id}" style="--c:${tr.color}" aria-pressed="${on}"${st.rec ? ' disabled' : ''}>
+      <span class="rc-n">${esc(tr.name)}</span><small>${done ? '<svg><use href="#i-check"/></svg>aufgenommen' : on ? 'wird aufgenommen' : 'noch leer'}</small></button>`;
+  }).join('');
+  const done = P.tracks.filter(t => t.clips.length).length;
+  prog.innerHTML = `<b>${done}</b> von ${P.tracks.length} Stimmen aufgenommen`;
+  const a = host.querySelector('.rchip.on');
+  if (a) { const l = a.offsetLeft - host.offsetLeft, r = l + a.offsetWidth; if (l < host.scrollLeft || r > host.scrollLeft + host.clientWidth) host.scrollLeft = Math.max(0, l - 24); }
+}
+function armTrack(id) {
+  if (st.rec) return;
+  st.armed = P.ui.armed = id; st.lastTake = null; dirty();
+  renderRecParts(); renderRecNotes(); renderTimeline(); updateTransportInfo(); renderStage(true);
+}
 function renderRecNotes() {
   const tr = armedTrack(), host = $('#recStaff'), cap = $('#recNotesCap');
-  const part = tr && tr.partId && st.arr ? st.arr.parts.find(p => p.id === tr.partId) : null;
+  const part = partOf(tr);
   if (!part) {
-    host.innerHTML = `<p class="muted pad">${tr ? 'Diese Spur ist mit keiner Stimme verbunden (⋯ → Stimme).' : 'Wähle mit ● eine Spur zum Aufnehmen.'}</p>`;
-    cap.textContent = tr ? tr.name : 'Keine Spur gewählt'; st.staffs.rec = null; return;
+    host.innerHTML = `<p class="muted pad">${tr ? 'Diese Spur ist mit keiner Stimme verbunden. Über den Spurnamen in der Zeitleiste (⋯) kannst du eine Stimme zuordnen.' : P.tracks.length ? 'Tippe oben auf die Stimme, die du einspielen willst.' : 'Lege zuerst Spuren an – am einfachsten „Spuren aus Stimmen anlegen“.'}</p>`;
+    cap.textContent = tr ? tr.name : ''; st.staffs.rec = null; return;
   }
-  cap.innerHTML = `<b>${esc(part.label)}</b> – für Flügelhorn · ${esc(OCT_HINT(tr.shift))}`;
-  st.staffs.rec = renderStaff(host, { events: part.flg.events, meter: meter(), pickup: P.score.pickup, totalT: st.arr.totalT, clef: 'treble', keyFifths: part.flg.keyFifths, chords: A.chordMarks(st.arr, 1, 2) });
+  cap.innerHTML = `<b>${esc(part.label)}</b> – für Flügelhorn notiert · ${esc(OCT_HINT(tr.shift))}<span class="muted"> · Takt antippen = dort starten</span>`;
+  st.staffs.rec = renderStaff(host, { events: part.flg.events, meter: meter(), pickup: P.score.pickup, totalT: st.arr.totalT, clef: 'treble', keyFifths: part.flg.keyFifths, chords: A.chordMarks(st.arr, 1, 2),
+    onBar: t0 => { if (!st.rec && !st.cpv) { st.lastTake = null; seek(t0 * spt()); } } });
+  showStartInNotes();
+}
+// Startpunkt in den Noten markieren, solange nichts läuft
+function showStartInNotes() { if (st.staffs.rec && !eng.playing) st.staffs.rec.setCursor(st.playhead / spt() + 1e-6, $('#recStaff')); }
+function renderRecSettings() {
+  $$('#recSet .seg').forEach(g => { const v = String(+st[g.dataset.set]); g.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); });
+  const parts = [st.prep ? `${st.prep} s bereitmachen` : 'sofort', st.ciBars ? `${barsWord(st.ciBars)} einzählen${st.ciVoice ? ' mit Stimme' : ''}` : 'ohne Einzählen'];
+  if (st.metro) parts.push('Metronom'); if (st.guideOn) parts.push('Leitstimme');
+  $('#recSetSum').textContent = parts.join(' · ');
+  $('#tempoInfo').textContent = `${P.score.num}/${P.score.den} · ♩ = ${P.score.tempo} (Tempo änderst du unter „Noten“)`;
+}
+function startHint() {
+  const p = st.prep, c = st.ciBars;
+  if (p && c) return `Nach dem Tippen hast du ${p} Sekunden Zeit, dann zählt die App ${barsWord(c)} ein.`;
+  if (p) return `Nach ${p} Sekunden geht die Aufnahme los.`;
+  if (c) return `Nach dem Tippen zählt die App sofort ${barsWord(c)} ein.`;
+  return 'Die Aufnahme beginnt sofort nach dem Tippen.';
 }
 function timelineLen() {
   let end = scoreTotalT() * spt() + 4;
@@ -1114,14 +1164,21 @@ function renderClipBar() {
 }
 function updateTransportInfo() {
   const tr = armedTrack();
-  $('#tInfo').innerHTML = tr ? `Aufnahme auf <b>${esc(tr.name)}</b>` : 'Keine Aufnahmespur – wähle ● bei einer Spur';
+  $('#tInfo').innerHTML = tr ? `Aufnahme auf <b>${esc(tr.name)}</b>` : 'Keine Stimme zum Aufnehmen gewählt';
 }
+function countPlan(from) { return planCountIn({ m: meter(), s: spt(), pickup: P.score.pickup, from, bars: st.ciBars }); }
 function posLabel(pos) {
-  const m = meter(), s = spt(), pick = P.score.pickup * s;
-  if (pos < 0) return `Vorzähler ${Math.min(m.beats, Math.floor((pos + m.barT * s) / (m.beatT * s)) + 1)}`;
-  const rel = pos - pick, bar = Math.floor(rel / (m.barT * s)), beat = Math.floor(M.mod(rel, m.barT * s) / (m.beatT * s));
-  return rel < 0 ? `Auftakt` : `${bar + 1} | ${beat + 1}`;
+  const m = meter(), s = spt(), pick = P.score.pickup * s, R = st.rec || st.cpv;
+  if (R && pos < R.from - 1e-4) {
+    if (pos < R.plan.start - 1e-4) return 'Bereit …';
+    const b = R.plan.beats[beatIndex(R.plan, pos)];
+    return b && b.n ? `Zählen ${b.n}` : 'Zählen';
+  }
+  pos = Math.max(0, pos);
+  const rel = pos - pick, bar = Math.floor(rel / (m.barT * s) + 1e-9), beat = Math.floor(M.mod(rel + 1e-9, m.barT * s) / (m.beatT * s));
+  return rel < -1e-9 ? 'Auftakt' : `${bar + 1} | ${beat + 1}`;
 }
+const barLabel = t => { const b = barNum(t / spt() + 1e-6); return b ? `Takt ${b}` : 'Auftakt'; };
 function tracksForEngine(excludeId) {
   return P.tracks.filter(t => t.id !== excludeId).map(t => ({ id: t.id, vol: t.vol, pan: t.pan, mute: t.mute, solo: t.solo, shift: t.shift, tone: t.tone, clips: t.clips }));
 }
@@ -1130,63 +1187,245 @@ function guideEvents(tr) {
   const p = st.arr.parts.find(x => x.id === tr.partId);
   return p ? partNoteEvents(p.flg.events, -2, 'brass', 0.7) : [];
 }
+// Bildschirm beim Aufnehmen anlassen (Handy liegt auf dem Notenständer)
+async function wakeLock(on) {
+  st.wantWake = on;
+  try {
+    if (on && !st.wake && navigator.wakeLock && !document.hidden) {
+      const w = await navigator.wakeLock.request('screen');
+      if (!st.wantWake || st.wake) { w.release(); return; }
+      st.wake = w; w.addEventListener('release', () => { if (st.wake === w) st.wake = null; });
+    } else if (!on && st.wake) { const w = st.wake; st.wake = null; await w.release(); }
+  } catch (e) { /* nicht unterstützt oder abgelehnt */ }
+}
+
+// ---------- Aufnahme-Bühne: bereit → bereitmachen → einzählen → Aufnahme → gespeichert ----------
+function takeValid() { const t = st.lastTake; return !!t && P.tracks.some(tr => tr.id === t.trackId && tr.clips.some(c => c.id === t.clipId)); }
+function nextTrack(fromId) {
+  const i = P.tracks.findIndex(t => t.id === fromId);
+  return [...P.tracks.slice(i + 1), ...P.tracks.slice(0, Math.max(0, i))].find(t => !t.clips.length) || null;
+}
+function stageState() {
+  const R = st.rec || st.cpv;
+  if (R) {
+    const pos = eng.pos();
+    if (pos == null) return 'count';
+    if (pos < R.plan.start - 1e-4) return R.prep > 0 ? 'prep' : R.plan.beats.length ? 'count' : 'rec';
+    return pos < R.from - 1e-4 || !st.rec ? 'count' : 'rec';
+  }
+  if (st.playMode === 'studio') return 'play';
+  if (st.lastTake && takeValid()) return 'review';
+  return 'idle';
+}
+const ic = id => `<svg aria-hidden="true"><use href="#i-${id}"/></svg>`;
+function stageHTML(state, tr) {
+  if (state === 'idle') return `
+    <div class="st-top"><span id="stStart"></span><span class="st-tempo">${P.score.num}/${P.score.den} · ♩ = ${P.score.tempo}</span></div>
+    <div class="st-btns">
+      <button type="button" class="sbtn" data-st="home" aria-label="Startpunkt an den Anfang setzen" title="An den Anfang">${ic('home')}</button>
+      <button type="button" class="bigrec" data-st="rec"><span class="br-dot"></span><span class="br-t"><b>Aufnehmen</b><small>${tr ? esc(tr.name) : 'erst Stimme wählen'}</small></span></button>
+      <button type="button" class="sbtn" data-st="play" aria-label="Alle Spuren ab dem Startpunkt anhören" title="Anhören">${ic('play')}</button>
+    </div>
+    <p class="st-hint">${esc(startHint())}</p>`;
+  if (state === 'prep') return `
+    <div class="st-prep">
+      <div class="ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle class="rbg" cx="60" cy="60" r="52"/><circle class="rfg" id="stRing" cx="60" cy="60" r="52" pathLength="100"/></svg><b id="stNum"></b></div>
+      <div class="st-msg"><b>Mach dich bereit</b><span>Instrument ansetzen – ${st.ciBars ? `gleich zählt die App ${barsWord(st.ciBars)} ein.` : 'gleich geht die Aufnahme los.'}</span></div>
+    </div>
+    <div class="st-act"><button type="button" class="btn light" data-st="cancel">Abbrechen</button></div>`;
+  if (state === 'count') {
+    const R = st.rec || st.cpv;
+    return `
+    <div class="st-count">
+      <span class="st-lab">${st.cpv ? 'Probe – so wird eingezählt' : 'Einzählen'}</span>
+      <b class="cnum" id="stNum"></b>
+      <div class="cdots" id="stDots">${R.plan.beats.map((b, i) => `${i && b.inBar === 0 ? '<span class="bl"></span>' : ''}<i class="${b.inBar === 0 ? 'acc' : ''}"></i>`).join('')}</div>
+    </div>
+    <div class="st-act"><button type="button" class="btn light" data-st="cancel">${st.cpv ? 'Stopp' : 'Abbrechen'}</button></div>`;
+  }
+  if (state === 'rec') return `
+    <div class="st-run"><span class="recdot"></span><b>Aufnahme läuft</b><span class="st-pos" id="stPos"></span><span class="st-time" id="stTime"></span></div>
+    <div class="meter st-meter" aria-hidden="true"><div id="lvl2"></div></div>
+    <div class="st-act"><button type="button" class="bigstop" data-st="stop">${ic('stop')}<span>Stopp &amp; speichern</span></button></div>`;
+  if (state === 'play') return `
+    <div class="st-run play">${ic('play')}<b>Wiedergabe</b><span class="st-pos" id="stPos"></span><span class="st-time" id="stTime"></span></div>
+    <div class="st-act"><button type="button" class="bigstop alt" data-st="stop">${ic('stop')}<span>Stopp</span></button></div>`;
+  const t = st.lastTake, ttr = P.tracks.find(x => x.id === t.trackId), nx = nextTrack(t.trackId);
+  return `
+    <div class="st-ok"><span class="okc">${ic('check')}</span><div><b>Aufnahme ${t.n} gespeichert</b><small>${esc(ttr ? ttr.name : '')} · ab ${esc(barLabel(t.from))} · ${fmtSec(t.dur)}</small></div></div>
+    <div class="st-review">
+      <button type="button" class="btn" data-st="listen">${ic('play')}Anhören</button>
+      <button type="button" class="btn" data-st="retake">${ic('again')}Nochmal</button>
+      ${nx ? `<button type="button" class="btn primary" data-st="next">${ic('next')}<span>Weiter: ${esc(nx.name)}</span></button>` : `<button type="button" class="btn primary" data-st="all">${ic('play')}Alles anhören</button>`}
+    </div>
+    <button type="button" class="link st-close" data-st="done">Behalten und Leiste schließen</button>`;
+}
+function renderStage(force) {
+  const el = $('#stage'); if (!el || !P) return;
+  const state = stageState(), tr = armedTrack();
+  const key = [state, tr ? tr.id + tr.name : '', state === 'review' ? st.lastTake.clipId : '', st.prep, st.ciBars, st.ciVoice, P.score.tempo].join('|');
+  if (!force && key === st.stageKey) return;
+  st.stageKey = key; st.beatShown = -2;
+  el.dataset.state = state;
+  el.innerHTML = stageHTML(state, tr);
+  $('#recCard').classList.toggle('busy', ['prep', 'count', 'rec'].includes(state) && !!st.rec);
+  updateStage();
+}
+const setText = (sel, t) => { const e = $(sel); if (e && e.textContent !== t) e.textContent = t; };
+function updateStage() {
+  const el = $('#stage'); if (!el) return;
+  const state = el.dataset.state, R = st.rec || st.cpv;
+  const pos = eng.playing ? eng.pos() : st.playhead;
+  if (state === 'idle') { setText('#stStart', `Start: ${barLabel(st.playhead)}`); return; }
+  if (state === 'prep' && R) {
+    const left = R.plan.start - pos, frac = clamp(left / Math.max(0.1, R.prep), 0, 1);
+    setText('#stNum', String(Math.max(1, Math.ceil(left - 0.05))));
+    const ring = $('#stRing'); if (ring) ring.style.strokeDashoffset = String(100 - frac * 100);
+  } else if (state === 'count' && R) {
+    const k = beatIndex(R.plan, pos);
+    if (k === st.beatShown) return;
+    st.beatShown = k;
+    let n = null; for (let i = k; i >= 0; i--) if (R.plan.beats[i].n) { n = R.plan.beats[i].n; break; }
+    const num = $('#stNum');
+    if (num) { num.textContent = k < 0 ? '' : String(n || ''); num.classList.remove('hit'); void num.offsetWidth; if (k >= 0 && R.plan.beats[k].n) num.classList.add('hit'); }
+    $$('#stDots i').forEach((d, i) => { d.classList.toggle('on', i === k); d.classList.toggle('past', i < k); });
+  } else if (state === 'rec' && R) {
+    const p = Math.max(pos, R.from);
+    setText('#stPos', posLabel(p)); setText('#stTime', fmtSec(p - R.from));
+  } else if (state === 'play') {
+    setText('#stPos', posLabel(Math.max(0, pos))); setText('#stTime', fmtSec(pos));
+  }
+}
+function stageAction(a) {
+  const t = st.lastTake;
+  if (a === 'rec') startRecording();
+  else if (a === 'home') { st.lastTake = null; seek(0); }
+  else if (a === 'play') studioPlay();
+  else if (a === 'cancel') { if (st.rec) cancelRecording(); else stopAll(); }
+  else if (a === 'stop') { if (st.rec) stopRecording(); else { const back = st.playFrom; stopAll(); seek(back); } }
+  else if (a === 'listen' && t) { seek(t.from); studioPlay(); }
+  else if (a === 'retake') retake();
+  else if (a === 'next' && t) {
+    const nx = nextTrack(t.trackId);
+    st.lastTake = null;
+    if (nx) { st.armed = P.ui.armed = nx.id; dirty(); toast(`Jetzt: ${nx.name} – drück „Aufnehmen“, wenn du bereit bist`); }
+    seek(t.from); renderStudio();
+  } else if (a === 'all') { st.lastTake = null; seek(0); studioPlay(); }
+  else if (a === 'done') { st.lastTake = null; renderStage(true); }
+}
 async function studioPlay() {
   if (st.playMode === 'studio') { stopAll(); return; }
   stopAll();
   await soundReady();
-  const from = st.playhead, end = Math.max(projectEnd(), scoreTotalT() * spt());
+  const end = Math.max(projectEnd(), scoreTotalT() * spt());
+  if (st.playhead >= end - 0.05) seek(0);
+  const from = st.playhead;
   const events = [...clickEvents(from, end, 0, st.metro), ...guideEvents(armedTrack()).filter(e => e.t + e.dur > from)];
   const missing = eng.play({ tracks: tracksForEngine(), fromPos: from, events });
   if (missing) toast('Einige Spuren werden noch bearbeitet und fehlen beim Abspielen.');
-  st.playMode = 'studio'; st.playEnd = end + 0.5; updatePlayButtons();
+  st.playMode = 'studio'; st.playEnd = end + 0.5; st.playFrom = from; updatePlayButtons();
+  renderStage(true);
+}
+// Einzählen zur Probe anhören (ohne Aufnahme)
+async function countPreview() {
+  if (st.rec) return;
+  if (st.cpv) { stopAll(); return; }
+  if (!st.ciBars) { toast('Einzählen ist ausgeschaltet – wähle „1 Takt“ oder „2 Takte“.'); return; }
+  stopAll(); await soundReady();
+  const voice = st.ciVoice && await eng.loadVoice(VOICE);
+  const from = st.playhead, plan = countPlan(from);
+  eng.play({ tracks: [], fromPos: from, preroll: plan.dur, events: countEvents(plan, voice, meter().beatT * spt()) });
+  st.cpv = { from, plan, prep: 0 }; st.playMode = 'cpv'; st.playEnd = from + 0.25;
+  renderStage(true);
 }
 async function startRecording() {
-  if (st.rec) { stopAll(); return; }
+  if (st.rec) { stopRecording(); return; }
   let tr = armedTrack();
   if (!tr) {
-    if (P.tracks.length) return toast('Wähle zuerst mit ● die Spur, auf der du aufnimmst.');
-    tr = addTrack('Flügelhorn'); st.armed = P.ui.armed = tr.id; renderTimeline();
+    if (P.tracks.length) {
+      toast('Tippe zuerst oben auf die Stimme, die du einspielst.');
+      const h = $('#recParts'); h.classList.remove('nudge'); void h.offsetWidth; h.classList.add('nudge'); return;
+    }
+    tr = addTrack('Flügelhorn'); st.armed = P.ui.armed = tr.id; renderStudio();
   }
   stopAll();
+  st.lastTake = null;
   const micWasOn = !!eng.mic;
-  const ok = await toggleMic(true); if (!ok) return;
+  wakeLock(true);
+  const ok = await toggleMic(true); if (!ok) { wakeLock(false); return; }
   await eng.ensure();
   eng.setMaster(P.mix.master); eng.setReverb(P.mix.reverb);
-  const m = meter(), s = spt(), from = st.playhead;
-  const ci = st.countIn ? m.barT * s : 0;
-  const end = Math.max(projectEnd(), scoreTotalT() * spt()) + 600;
-  const events = [...clickEvents(from, end, ci, st.metro), ...guideEvents(tr).filter(e => e.t + e.dur > from)];
+  const voice = !!st.ciBars && st.ciVoice && await eng.loadVoice(VOICE);
+  const m = meter(), s = spt(), from = st.playhead, plan = countPlan(from), prep = st.prep;
+  const end = Math.max(projectEnd(), scoreTotalT() * s) + 600;
+  const events = [...countEvents(plan, voice, m.beatT * s), ...clickEvents(from, end, 0, st.metro), ...guideEvents(tr).filter(e => e.t + e.dur > from)];
   eng.startCapture();
-  eng.play({ tracks: tracksForEngine(tr.id), fromPos: from, preroll: ci, events });
-  st.rec = { trackId: tr.id, from, T0: eng.T0, lat: latency(), micWasOn };
+  eng.play({ tracks: tracksForEngine(tr.id), fromPos: from, preroll: prep + plan.dur, events });
+  st.rec = { trackId: tr.id, from, T0: eng.T0, lat: latency(), micWasOn, plan, prep };
   st.playMode = 'studio'; st.playEnd = Infinity;
   $('#recbox').hidden = false;
-  updatePlayButtons();
+  updatePlayButtons(); renderRecParts(); renderMicState(); renderStage(true);
+  if (st.view === 'studio') {
+    const r = $('#recCard').getBoundingClientRect(), top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--toph')) || 60;
+    if (r.top < top - 4 || r.top > window.innerHeight * 0.35) window.scrollTo({ top: Math.max(0, window.scrollY + r.top - top - 8), behavior: 'smooth' });
+  }
+}
+// Stopp: vor dem Einsatz = abbrechen, danach = speichern
+function stopRecording() {
+  if (!st.rec) return;
+  const pos = eng.pos();
+  if (pos == null || pos < st.rec.from + 0.05) cancelRecording(); else finishRecording();
+}
+async function endCapture(rec) {
+  eng.stop(); st.playMode = null;
+  const cap = await eng.stopCapture();
+  if (!rec.micWasOn) eng.closeMic();
+  $('#recbox').hidden = true;
+  wakeLock(false);
+  if (st.staffs.rec) st.staffs.rec.setCursor(null);
+  updatePlayButtons(); renderMicState();
+  return cap;
+}
+async function cancelRecording() {
+  const rec = st.rec; if (!rec) return; st.rec = null;
+  await endCapture(rec);
+  seek(rec.from); renderRecParts(); renderStage(true);
+  toast('Abgebrochen – nichts aufgenommen');
 }
 async function finishRecording() {
   const rec = st.rec; st.rec = null;
-  eng.stop(); st.playMode = null;
-  const cap = await eng.stopCapture();
-  // Mikrofon wieder schließen, damit der Ton danach wieder normal (Lautsprecher/Kopfhörer) kommt
-  if (!rec.micWasOn) { eng.closeMic(); renderMicState(); }
-  $('#recbox').hidden = true;
-  updatePlayButtons();
-  if (!cap || cap.data.length < cap.sr * 0.3) { toast('Aufnahme zu kurz'); return; }
-  const tr = P.tracks.find(t => t.id === rec.trackId); if (!tr) return;
+  const cap = await endCapture(rec);
+  const back = () => { seek(rec.from); renderRecParts(); renderStage(true); };
+  if (!cap || cap.data.length < cap.sr * 0.3) { toast('Aufnahme zu kurz'); back(); return; }
+  const tr = P.tracks.find(t => t.id === rec.trackId); if (!tr) { back(); return; }
   const tl0 = rec.from + (cap.frame / cap.sr - rec.lat - rec.T0);
   const start = Math.max(rec.from, tl0), offset = start - tl0, dur = cap.data.length / cap.sr - offset;
-  if (dur < 0.25) { toast('Aufnahme zu kurz'); return; }
+  if (dur < 0.25) { toast('Aufnahme zu kurz'); back(); return; }
   const srcId = S.uid('a'), n = Object.values(P.sources).filter(x => x.track === tr.id).length + 1;
   P.sources[srcId] = { name: `${tr.name} – Aufnahme ${n}`, dur: cap.data.length / cap.sr, sr: cap.sr, created: Date.now(), track: tr.id };
   eng.addSource(srcId, cap.data, cap.sr);
   try { await S.putAudio(srcId, cap.data, cap.sr); } catch (e) { toast('Aufnahme nur im Speicher – Projekt als Datei sichern!'); }
   pushUndo();
+  const before = tr.clips.map(c => ({ ...c }));
   trimOverlaps(tr, start, start + dur);
   const clip = { id: S.uid('c'), srcId, start, offset, dur, gain: 1, fadeIn: 0.01, fadeOut: 0.02 };
-  tr.clips.push(clip); st.selClip = clip.id;
+  tr.clips.push(clip); st.selClip = null;
+  st.lastTake = { trackId: tr.id, clipId: clip.id, srcId, from: rec.from, before, n, dur, undoLen: st.undo.length };
   dirty(); renderTimeline(); renderClipBar();
   if (tr.shift) eng.whenReady(srcId, tr.shift);
-  toast(`Aufnahme ${n} gespeichert`);
+  back();
+}
+// „Nochmal“: letzte Aufnahme verwerfen (vorherige Ausschnitte zurück) und gleich neu aufnehmen
+function retake() {
+  const t = st.lastTake; if (!t || !takeValid()) return;
+  const tr = P.tracks.find(x => x.id === t.trackId);
+  tr.clips = t.before.map(c => ({ ...c }));
+  if (st.undo.length === t.undoLen) st.undo.pop();
+  delete P.sources[t.srcId]; eng.removeSource(t.srcId); S.deleteAudio(t.srcId).catch(() => {});
+  st.lastTake = null; st.selClip = null; st.armed = P.ui.armed = tr.id;
+  dirty(); renderTimeline(); renderClipBar(); renderRecParts();
+  seek(t.from);
+  startRecording();
 }
 function trimOverlaps(tr, a, b) {
   const out = [];
@@ -1398,6 +1637,7 @@ function seek(t) {
   if (st.playMode === 'studio') { stopAll(); studioPlay(); }
   positionPlayhead(st.playhead);
   $('#tTime').textContent = posLabel(st.playhead); $('#tSec').textContent = fmtSec(st.playhead);
+  showStartInNotes();
 }
 async function exportMix(stems) {
   if (!P.tracks.some(t => t.clips.length)) return toast('Noch keine Aufnahmen');
@@ -1468,20 +1708,23 @@ function loop() {
   if (eng.playing) {
     const pos = eng.pos();
     if (st.playMode === 'studio') {
-      if (pos >= 0) st.playhead = pos;
-      positionPlayhead(pos);
-      if (st.frame % 3 === 0) { $('#tTime').textContent = posLabel(pos); $('#tSec').textContent = fmtSec(pos); }
+      const R = st.rec, shown = R ? Math.max(pos, R.from) : Math.max(0, pos);
+      if (!R || pos >= R.from) st.playhead = Math.max(0, pos);
+      positionPlayhead(shown);
+      if (st.frame % 3 === 0) { $('#tTime').textContent = posLabel(pos); $('#tSec').textContent = fmtSec(shown); }
       const tl = $('#tl');
       if (tl && st.view === 'studio') {
-        const x = headW() + Math.max(0, pos) * st.pps;
+        const x = headW() + shown * st.pps;
         if (x > tl.scrollLeft + tl.clientWidth - 40) tl.scrollLeft = x - headW() - 60;
-        if (st.rec) {
-          const rb = $('#recbox'), row = $(`#tl .tl-row[data-track="${st.rec.trackId}"]`);
-          if (rb && row) { rb.style.top = row.offsetTop + 'px'; rb.style.height = row.offsetHeight + 'px'; rb.style.left = headW() + st.rec.from * st.pps + 'px'; rb.style.width = Math.max(0, pos - st.rec.from) * st.pps + 'px'; }
+        if (R) {
+          const rb = $('#recbox'), row = $(`#tl .tl-row[data-track="${R.trackId}"]`);
+          if (rb && row) { rb.style.top = row.offsetTop + 'px'; rb.style.height = row.offsetHeight + 'px'; rb.style.left = headW() + R.from * st.pps + 'px'; rb.style.width = Math.max(0, pos - R.from) * st.pps + 'px'; }
         }
       }
-      if (st.staffs.rec) st.staffs.rec.setCursor(pos >= 0 ? pos / spt() : null, $('#recStaff'));
-      if (!st.rec && pos > st.playEnd) { stopAll(); seek(Math.min(st.playhead, projectEnd())); }
+      if (st.staffs.rec) st.staffs.rec.setCursor(shown / spt() + 1e-6, $('#recStaff'));
+      if (!R && pos > st.playEnd) { const back = st.playFrom; stopAll(); seek(back); }
+    } else if (st.playMode === 'cpv') {
+      if (pos > st.playEnd) stopAll();
     } else if (st.playMode) {
       const tick = pos / spt();
       const sf = st.playMode === 'mel' ? st.staffs.mel : st.playMode === 'pool' ? null : st.staffs.part;
@@ -1489,11 +1732,12 @@ function loop() {
       if (pos > st.playEnd) stopAll();
     }
   }
+  if (st.view === 'studio' && P) { renderStage(); updateStage(); }
   if (st.view === 'studio' && eng.mic && st.frame % 2 === 0) {
     const raw = eng.level(); st.lvl = Math.max(raw, (st.lvl || 0) * 0.86);
-    $('#lvl').style.width = Math.min(100, Math.sqrt(st.lvl) * 100) + '%';
+    const w = Math.min(100, Math.sqrt(st.lvl) * 100) + '%', over = st.frame - (st.clipT || -999) < 60;
     if (raw > 0.97) st.clipT = st.frame;
-    $('#lvl').classList.toggle('over', st.frame - (st.clipT || -999) < 60);
+    for (const el of [$('#lvl'), $('#lvl2')]) if (el) { el.style.width = w; el.classList.toggle('over', over); }
     if (st.frame % 6 === 0) {
       const p = eng.pitch(), tu = $('#tuner');
       if (p) {
@@ -1585,14 +1829,30 @@ function bind() {
   $('#inDev').addEventListener('change', async e => { S.settings.set('deviceId', e.target.value); if (eng.mic) { eng.closeMic(); await toggleMic(true); } renderMicState(); });
   $('#micBtn').addEventListener('click', () => toggleMic());
   $('#latBtn').addEventListener('click', editLatency);
+  $('#latMeasure').addEventListener('click', calibrate);
+  $('#micBox').addEventListener('toggle', e => S.settings.set('micOpen', e.currentTarget.open));
+  $('#stage').addEventListener('click', e => { const b = e.target.closest('[data-st]'); if (b) stageAction(b.dataset.st); });
+  $('#recParts').addEventListener('click', e => {
+    const b = e.target.closest('[data-rp]'); if (!b || st.rec) return;
+    if (b.dataset.rp === 'arm') armTrack(b.dataset.id);
+    else if (b.dataset.rp === 'sync') syncTracksFromParts();
+    else if (b.dataset.rp === 'add') { pushUndo(); const t = addTrack('Flügelhorn'); st.armed = P.ui.armed = t.id; renderStudio(); }
+  });
+  $('#recSet').addEventListener('click', e => {
+    const b = e.target.closest('.seg button'); if (!b) return;
+    const k = b.closest('.seg').dataset.set;
+    st[k] = k === 'ciVoice' ? b.dataset.v === '1' : +b.dataset.v; S.settings.set(k, st[k]);
+    renderRecSettings(); renderStage(true);
+  });
+  $('#ciTest').addEventListener('click', countPreview);
   $('#outDev').addEventListener('change', e => changeOutput(e.target.value));
   $('#outTest').addEventListener('click', e => testOutput(e.currentTarget));
   $('#audioBtn').addEventListener('click', audioDialog);
   $('#tipsStudio').innerHTML = $('#audioTips').innerHTML;
   if (navigator.mediaDevices && 'ondevicechange' in navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', refreshDevices);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseMic(); });
-  const opt = (id, key, prop) => $(id).addEventListener('change', e => { st[prop] = e.target.checked; S.settings.set(key, st[prop]); if (prop === 'guideOn') renderRecNotes(); });
-  opt('#oMetro', 'metro', 'metro'); opt('#oCount', 'countIn', 'countIn'); opt('#oGuide', 'guide', 'guideOn'); opt('#oSnap', 'snap', 'snap');
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseMic(); else if (st.rec) wakeLock(true); });
+  const opt = (id, key, prop) => $(id).addEventListener('change', e => { st[prop] = e.target.checked; S.settings.set(key, st[prop]); renderRecSettings(); });
+  opt('#oMetro', 'metro', 'metro'); opt('#oGuide', 'guide', 'guideOn'); opt('#oSnap', 'snap', 'snap');
   $('#zoomIn').addEventListener('click', () => { st.pps = Math.min(400, st.pps * 1.5); renderTimeline(); });
   $('#zoomOut').addEventListener('click', () => { st.pps = Math.max(8, st.pps / 1.5); renderTimeline(); });
   $('#clipBar').addEventListener('click', e => { const b = e.target.closest('[data-cb]'); if (b && b.tagName === 'BUTTON') clipAction(b.dataset.cb); });
@@ -1656,8 +1916,9 @@ function bind() {
     const k = e.key;
     if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
     if (st.view === 'studio') {
-      if (k === ' ') { e.preventDefault(); st.rec ? stopAll() : studioPlay(); }
+      if (k === ' ') { e.preventDefault(); st.rec ? stopRecording() : studioPlay(); }
       else if (k === 'r' || k === 'R') startRecording();
+      else if (k === 'Escape' && st.rec && eng.pos() < st.rec.from) cancelRecording();
       else if ((k === 'Delete' || k === 'Backspace') && st.selClip) clipAction('del');
       else if (k === 'Home') seek(0);
     } else if (st.view === 'noten') {

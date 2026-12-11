@@ -16,7 +16,7 @@ const app = await esbuild.build({
   define: { __APP_URL__: JSON.stringify(APP_URL), __CLAUDE_URL__: JSON.stringify(CLAUDE_URL) },
   entryPoints: [new URL('./js/main.js', import.meta.url).pathname],
   bundle: true, format: 'iife', minify: true, write: false, target: ['es2020', 'safari15'],
-  loader: { '.wjs': 'text' }, legalComments: 'none', charset: 'utf8',
+  loader: { '.wjs': 'text', '.mp3': 'base64' }, legalComments: 'none', charset: 'utf8',
 });
 const appJs = app.outputFiles[0].text;
 const css = (await esbuild.transform(read('./css/app.css'), { loader: 'css', minify: true, target: ['safari15', 'chrome100'] })).code;
@@ -67,6 +67,7 @@ writeFileSync(new URL('manifest.webmanifest', out), JSON.stringify({
 writeFileSync(new URL('icon.svg', out), read('./assets/icon.svg'));
 for (const f of ['icon-192.png', 'icon-512.png']) if (existsSync(new URL('./assets/' + f, import.meta.url))) copyFileSync(new URL('./assets/' + f, import.meta.url), new URL(f, out));
 writeFileSync(new URL('.nojekyll', out), '');
-writeFileSync(new URL('LICENSES.txt', out), 'Blaskapelle Studio verwendet VexFlow 4.2.5 (MIT):\n\n' + read('./lib/VEXFLOW-LICENSE.txt'));
+writeFileSync(new URL('LICENSES.txt', out), 'Blaskapelle Studio verwendet VexFlow 4.2.5 (MIT):\n\n' + read('./lib/VEXFLOW-LICENSE.txt')
+  + '\n\nDie gesprochenen Zahlen zum Einzählen (eins bis sechs) wurden mit der Sprachausgabe SVOX Pico (Apache License 2.0) erzeugt.\n');
 
 console.log(`docs/index.html ${(html.length / 1024).toFixed(0)} KB (App ${(appJs.length / 1024).toFixed(0)} KB, CSS ${(css.length / 1024).toFixed(0)} KB)`);

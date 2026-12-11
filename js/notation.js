@@ -256,6 +256,8 @@ export function renderStaff(host, o) {
       svg.appendChild(rect);
     });
   }
+  // Ganze Takte antippbar (z. B. Startpunkt im Studio wählen)
+  if (o.onBar) geo.forEach(g => { const r = svgEl(svg, 'rect', { class: 'barhit', x: g.x, y: g.y, width: g.w, height: g.h }); r.addEventListener('click', () => o.onBar(g.t0)); });
   // Mitlauf-Markierung
   const cursor = document.createElementNS(SVGNS, 'rect');
   cursor.setAttribute('class', 'cursor'); cursor.setAttribute('visibility', 'hidden');

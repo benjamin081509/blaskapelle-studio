@@ -11,7 +11,7 @@ Eine ganze Blaskapelle allein mit dem Flügelhorn einspielen:
    - Die **Tuba** spielt **Läufe in den nächsten Grundton** an Übergängen (alle 4 bzw. 8 Takte).
    - Dynamik und Gabeln der Hauptstimme gelten für alle Stimmen; Nachschläge sind kurz (staccato).
    Jede Stimme gibt es im Original und „für Flügelhorn“ notiert.
-4. **Studio** – Spur wählen, mit Vorzähler, Metronom und mitlaufenden Noten aufnehmen. Tenorhorn-/Posaunen-/Tubaspuren werden automatisch eine bzw. zwei Oktaven tiefer gesetzt, Klarinetten höher.
+4. **Studio** – Stimme antippen, „Aufnehmen“ drücken, Instrument nehmen: Die App gibt dir ein paar Sekunden zum Bereitmachen und zählt dann im Tempo ein – mit Stimme („eins, zwei, drei, vier“) und Klick, taktgenau auch bei Auftakten. Während der Aufnahme laufen die Noten mit. Danach „Anhören“, „Nochmal“ oder „Weiter“ zur nächsten Stimme. Tenorhorn-/Posaunen-/Tubaspuren werden automatisch eine bzw. zwei Oktaven tiefer gesetzt, Klarinetten höher.
 5. **Zusammenfügen** – Ausschnitte verschieben, kürzen, teilen, kopieren, mischen; Export als WAV, Einzelspuren (ZIP), MusicXML und Projektdatei.
 
 ## Zwei Wege, eine App
@@ -38,6 +38,14 @@ Die App selbst kann nicht im Internet suchen und keine Aufnahmen (YouTube) anhö
 - Nach jedem Gerätewechsel im Studio **Latenz messen**, damit die Spuren genau übereinanderliegen.
 - Kopfhörer benutzen, sonst nimmt das Mikrofon die anderen Spuren mit auf.
 
+## Aufnehmen
+
+- **Startpunkt:** Takt in den Noten antippen (oder auf das Lineal der Zeitleiste). Nach einer Aufnahme springt der Startpunkt wieder an ihren Anfang – so spielst du die nächste Stimme an derselben Stelle ein.
+- **Einzählen** (unter den Noten, „ändern“): Zeit zum Bereitmachen (keine, 3, 5 oder 10 s), Einzählen über 1 oder 2 Takte, mit Stimme + Klick oder nur Klick. „Einzählen probehören“ spielt es vor. Im 4/4-Takt mit 2 Takten wird klassisch „eins – zwei – eins zwei drei vier“ gezählt, im 2/4-Takt „eins zwei drei vier“, im 3/4-Takt „eins zwei drei, eins zwei drei“. Bei einem Auftakt zählt die App bis zum Einsatz weiter.
+- **Abbrechen** vor dem Einsatz verwirft alles, **Stopp** danach speichert die Aufnahme. „Nochmal“ verwirft die letzte Aufnahme und startet neu.
+- Tastatur am PC: **R** = Aufnehmen/Stopp, **Leertaste** = Abspielen/Stopp, **Esc** = Einzählen abbrechen.
+- Der Bildschirm bleibt während der Aufnahme an (wo der Browser das unterstützt).
+
 ## Ton & Kopfhörer
 
 - **„Ton kommt aus“** (Studio und Lautsprecher-Knopf oben rechts): Wo der Browser es kann (z. B. Chrome/Edge am PC), wählt die App das Ausgabegerät direkt. Am Handy bestimmt meist das System den Ausgang (Android: Schnelleinstellungen → Medienausgabe); dort gibst du an, worüber du hörst (Lautsprecher, Kabel- oder Bluetooth-Kopfhörer).
@@ -51,6 +59,8 @@ npm install
 npm run build      # erzeugt docs/ (wird von GitHub Pages ausgeliefert)
 ```
 
-Quellcode in `js/` (Musiklogik `music.js`, Arrangeur `arranger.js`, Notensatz `notation.js`, Audio `audio.js` + Worker, Speicher `store.js`, Erkennung `omr.js`, Übergabe-Link `share.js`, MusicXML `musicxml.js`, Oberfläche `main.js`), Gestaltung in `css/app.css`.
+Quellcode in `js/` (Musiklogik `music.js`, Arrangeur `arranger.js`, Notensatz `notation.js`, Audio `audio.js` + Worker, Speicher `store.js`, Erkennung `omr.js`, Übergabe-Link `share.js`, MusicXML `musicxml.js`, Einzählen `countin.js`, Oberfläche `main.js`), Gestaltung in `css/app.css`.
+
+Die Zählwörter in `assets/count/` (eins bis sechs) sind mit der freien Sprachausgabe SVOX Pico (`pico2wave -l de-DE`) erzeugt und als kleine MP3s eingebettet.
 
 Enthält VexFlow (MIT), siehe `docs/LICENSES.txt`.
