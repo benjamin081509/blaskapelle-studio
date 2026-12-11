@@ -1,0 +1,13 @@
+{
+  "name": "blaskapelle-studio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Blaskapelle Studio – Flügelhorn-Mehrspur-Aufnahme mit automatischen Blaskapellen-Stimmen",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

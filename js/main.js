@@ -1,0 +1,1303 @@
+// Blaskapelle Studio – Oberfläche und Ablauf
+import * as M from './music.js';
+import * as A from './arranger.js';
+import { renderStaff } from './notation.js';
+import { Engine, TONES, encodeWav } from './audio.js';
+import * as S from './store.js';
+import { recognize, shrinkImage } from './omr.js';
+import { partsInXml, importPart, exportXml } from './musicxml.js';
+import { encodePiece, decodePiece, codeKey, findCode } from './share.js';
+
+// Adressen: Aufnahme-Studio (eigene Webseite, Mikrofon erlaubt) und Claude-Ansicht (Notenerkennung ohne Schlüssel)
+const APP_URL = typeof __APP_URL__ !== 'undefined' ? __APP_URL__ : '';
+const CLAUDE_URL = typeof __CLAUDE_URL__ !== 'undefined' ? __CLAUDE_URL__ : '';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const fmtSec = s => { s = Math.max(0, s); const m = Math.floor(s / 60); return `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')}`; };
+const dateDE = t => new Date(t).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+
+const eng = new Engine();
+let P = null;
+const st = {
+  view: 'noten', selNote: null, arr: null, partView: null, partMode: 'flg', selClip: null, armed: null,
+  pps: 60, playhead: 0, playMode: null, playEnd: 0, rec: null, undo: [], redo: [], idb: true,
+  caps: { inArtifact: false, sample: null, downloads: null }, ocrImages: [], staffs: {}, frame: 0,
+  snap: S.settings.get('snap', true), metro: S.settings.get('metro', true), countIn: S.settings.get('countIn', true), guideOn: S.settings.get('guide', false),
+};
+const COLORS = { fluegelhorn: '#c8962e', trompete: '#d9a91f', klarinette: '#3f7cac', esklarinette: '#5a95c9', tenorhorn: '#b5652b', bariton: '#8c4a2f', horn: '#5f8a3a', eshorn: '#6f9a48', posaune: '#a83a3a', tuba: '#5b4a8a' };
+const PANS = { fluegelhorn: -0.2, trompete: 0.35, klarinette: -0.45, esklarinette: -0.55, tenorhorn: 0.15, bariton: 0.25, horn: -0.3, eshorn: -0.3, posaune: 0.45, tuba: 0 };
+const ROLE_VEL = { mel: 1, v2: 0.75, v3: 0.65, gegen: 0.7, gegen2: 0.6, bass: 0.9 };
+
+const meter = () => M.meterInfo(P.score.num, P.score.den);
+const spt = () => M.secPerTick(P.score.tempo, meter());
+const fRange = () => S.settings.get('fRange', [55, 79]);
+const scoreTotalT = () => st.arr ? st.arr.totalT : M.totalTicks(M.eventsEnd(M.toEvents(P.score.notes)), meter(), P.score.pickup);
+const headW = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--headw')) || 150;
+
+// ---------- Allgemeine UI ----------
+function toast(msg, ms = 2800) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
+  clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), ms);
+}
+function dialog({ title, html, actions = [{ label: 'OK', value: true, primary: true }], onOpen, wide }) {
+  return new Promise(res => {
+    const wrap = document.createElement('div'); wrap.className = 'dlg-wrap';
+    wrap.innerHTML = `<div class="dlg${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="dlgT"><h2 id="dlgT">${esc(title)}</h2><div class="dlg-body">${html}</div><div class="dlg-actions">${actions.map((a, i) => `<button class="btn${a.primary ? ' primary' : ''}${a.danger ? ' danger' : ''}" data-i="${i}">${esc(a.label)}</button>`).join('')}</div></div>`;
+    document.body.appendChild(wrap);
+    const close = v => { document.removeEventListener('keydown', onKey); wrap.remove(); res(v); };
+    const onKey = e => { if (e.key === 'Escape') close(null); };
+    document.addEventListener('keydown', onKey);
+    wrap.addEventListener('click', e => {
+      const b = e.target.closest('[data-i]');
+      if (b && b.closest('.dlg-actions')) { const a = actions[+b.dataset.i]; close(typeof a.value === 'function' ? a.value(wrap) : a.value); }
+      else if (e.target === wrap) close(null);
+    });
+    if (onOpen) onOpen(wrap, close);
+    const f = wrap.querySelector('input,select,textarea') || wrap.querySelector('.btn.primary'); if (f) f.focus();
+  });
+}
+const confirmDlg = (title, text, okLabel = 'OK', danger = false) => dialog({ title, html: `<p>${esc(text)}</p>`, actions: [{ label: 'Abbrechen', value: false }, { label: okLabel, value: true, primary: !danger, danger }] });
+
+const fileName = n => n.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/Ä/g, 'Ae').replace(/Ö/g, 'Oe').replace(/Ü/g, 'Ue').replace(/ß/g, 'ss')
+  .replace(/[–—]/g, '-').normalize('NFKD').replace(/[^\x20-\x7e]/g, '').replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, ' ').trim() || 'Blaskapelle';
+async function saveFile(blob, name) {
+  name = fileName(name);
+  if (st.caps.downloads) {
+    const ext = name.split('.').pop().toLowerCase();
+    const ok = ['txt', 'json', 'zip', 'mp3', 'csv', 'pdf', 'png', 'svg'];
+    if (!ok.includes(ext)) { blob = await S.makeZip([{ name, data: blob }]); name = name + '.zip'; }
+    try { await st.caps.downloads.save({ filename: name, data: blob }); toast('Gespeichert: ' + name); }
+    catch (e) { toast(e && e.code === 'declined' ? 'Speichern abgebrochen' : 'Speichern hier nicht möglich'); }
+    return;
+  }
+  if (st.caps.inArtifact) { toast('Speichern ist in dieser Ansicht nicht verfügbar.'); return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 5000);
+}
+function setSaved(t) { const e = $('#saveState'); if (e) e.textContent = t; }
+
+// ---------- Projekt ----------
+function blankProject(name) {
+  return {
+    v: 1, id: S.uid('pr'), name, created: Date.now(), updated: Date.now(),
+    score: { title: name, keyFifths: 0, mode: 'major', num: 4, den: 4, tempo: 100, pickup: 0, notes: [] },
+    arr: { preset: 'boehmisch', style: 'polka', chordRate: 'auto', chordOverrides: {}, parts: A.newParts('boehmisch') },
+    tracks: [], sources: {}, mix: { master: 0.9, reverb: 0.25 }, ui: {},
+  };
+}
+function demoProject() {
+  const p = blankProject(M.DEMO.title);
+  Object.assign(p.score, { title: M.DEMO.title, keyFifths: M.DEMO.keyFifths, mode: M.DEMO.mode, num: M.DEMO.num, den: M.DEMO.den, tempo: M.DEMO.tempo, pickup: M.DEMO.pickup, notes: M.parseNotes(M.DEMO.text).notes.map(n => ({ p: n.p, d: n.d, tie: n.tie })) });
+  p.arr.parts = A.newParts('klein'); p.arr.preset = 'klein';
+  const r = A.arrange(p.score, p.arr, fRange());
+  p.tracks = r.parts.map(pt => trackForPart(pt));
+  p.ui.armed = p.tracks[0] && p.tracks[0].id;
+  return p;
+}
+function trackForPart(pt) {
+  return { id: S.uid('t'), name: pt.label, color: COLORS[pt.inst] || '#7a8a80', partId: pt.id, vol: pt.role === 'mel' ? 0.9 : 0.75, pan: PANS[pt.inst] || 0, mute: false, solo: false, shift: pt.flg.shift, tone: A.INSTR[pt.inst].tone, clips: [] };
+}
+let saveTimer = null;
+function dirty() { P.updated = Date.now(); setSaved('…'); clearTimeout(saveTimer); saveTimer = setTimeout(() => saveNow(), 700); updateHandoff(); }
+// Link ins Aufnahme-Studio (nur in der Claude-Ansicht)
+let hoTimer = null;
+function updateHandoff() {
+  if (!st.caps.inArtifact || !P || !APP_URL) return;
+  clearTimeout(hoTimer);
+  hoTimer = setTimeout(async () => {
+    try { st.handoff = APP_URL + '#stueck=' + await encodePiece(P.score, P.arr); $('#hoOpen').href = st.handoff; } catch (e) { st.handoff = APP_URL; $('#hoOpen').href = APP_URL; }
+  }, 250);
+}
+async function copyHandoff() {
+  clearTimeout(hoTimer);
+  st.handoff = APP_URL + '#stueck=' + await encodePiece(P.score, P.arr);
+  try { await navigator.clipboard.writeText(st.handoff); toast('Link kopiert – im Aufnahme-Studio „Link aus Claude einfügen“ tippen'); }
+  catch (e) {
+    dialog({ title: 'Link kopieren', html: `<p>Markiere den Link und kopiere ihn:</p><textarea readonly rows="5" id="hoTxt">${esc(st.handoff)}</textarea>`, onOpen: w => { const t = $('#hoTxt', w); t.focus(); t.select(); } });
+  }
+}
+// Stück aus einem Claude-Link übernehmen (im Aufnahme-Studio)
+async function importPiece(code) {
+  let data;
+  try { data = await decodePiece(code); } catch (e) { dialog({ title: 'Link nicht lesbar', html: `<p>${esc(e.message || e)}</p><p class="muted">Bitte in Claude erneut „Im Aufnahme-Studio öffnen“ tippen.</p>` }); return false; }
+  const key = codeKey(code);
+  let list = [];
+  try { list = st.idb ? await S.listProjects() : []; } catch (e) { list = []; }
+  const ex = list.find(p => p.importKey === key);
+  if (ex) { await openProject(ex); toast(`„${ex.name}“ ist schon da – geöffnet`); return true; }
+  const p = blankProject(data.score.title || 'Stück');
+  Object.assign(p.score, data.score); p.arr = data.arr; p.importKey = key;
+  if (!p.arr.parts.length) p.arr.parts = A.newParts(p.arr.preset in A.PRESETS ? p.arr.preset : 'boehmisch');
+  if (p.score.notes.some(n => n.p)) {
+    try { p.tracks = A.arrange(p.score, p.arr, fRange()).parts.map(trackForPart); } catch (e) { p.tracks = []; }
+  }
+  p.ui.armed = p.tracks[0] && p.tracks[0].id;
+  await saveNow(p); await openProject(p);
+  toast(`„${p.name}“ aus Claude übernommen – bereit zum Aufnehmen`, 4500);
+  return true;
+}
+async function pasteDialog() {
+  let text = '';
+  try { text = await navigator.clipboard.readText(); } catch (e) { text = ''; }
+  let code = findCode(text);
+  if (!code) {
+    const v = await dialog({
+      title: 'Link aus Claude einfügen',
+      html: '<p>Tippe in Claude auf „Link kopieren“ und füge den Link hier ein:</p><textarea id="pasteTxt" rows="4" placeholder="https://…#stueck=…"></textarea>',
+      actions: [{ label: 'Abbrechen', value: null }, { label: 'Übernehmen', primary: true, value: w => $('#pasteTxt', w).value }],
+    });
+    if (v == null) return;
+    code = findCode(v);
+    if (!code) { toast('Das ist kein Link aus Blaskapelle Studio'); return; }
+  }
+  if (await importPiece(code)) { location.hash = '#studio'; route(); }
+}
+async function saveNow(p = P) {
+  if (!st.idb) { setSaved('Nur im Speicher – als Datei sichern'); return; }
+  try { await S.putProject(p); if (p === P) setSaved('Gespeichert'); } catch (e) { setSaved('Speichern fehlgeschlagen'); }
+}
+function pushUndo() {
+  st.undo.push(JSON.stringify({ score: P.score, arr: P.arr, tracks: P.tracks, name: P.name }));
+  if (st.undo.length > 80) st.undo.shift();
+  st.redo = [];
+}
+function restore(snap) { const o = JSON.parse(snap); Object.assign(P, o); recalc(); renderView(st.view, true); dirty(); }
+function undo() { if (!st.undo.length) return toast('Nichts rückgängig zu machen'); st.redo.push(JSON.stringify({ score: P.score, arr: P.arr, tracks: P.tracks, name: P.name })); restore(st.undo.pop()); }
+function redo() { if (!st.redo.length) return; st.undo.push(JSON.stringify({ score: P.score, arr: P.arr, tracks: P.tracks, name: P.name })); restore(st.redo.pop()); }
+
+function recalc() {
+  try { st.arr = P.score.notes.some(n => n.p) ? A.arrange(P.score, P.arr, fRange()) : null; }
+  catch (e) { console.error(e); st.arr = null; }
+  if (st.arr && !st.arr.parts.find(p => p.id === st.partView)) st.partView = st.arr.parts[0] && st.arr.parts[0].id;
+}
+
+async function openProject(p) {
+  stopAll();
+  P = p; P.ui = P.ui || {}; P.mix = P.mix || { master: 0.9, reverb: 0.25 }; P.sources = P.sources || {};
+  st.undo = []; st.redo = []; st.selNote = null; st.selClip = null; st.playhead = 0;
+  st.armed = P.tracks.find(t => t.id === P.ui.armed) ? P.ui.armed : null;
+  $('#projName').value = P.name;
+  recalc();
+  renderView(st.view, true);
+  S.settings.set('lastProject', P.id);
+  const ids = Object.keys(P.sources).filter(id => !eng.hasSource(id));
+  if (ids.length) setSaved('Lade Aufnahmen …');
+  for (const id of ids) { try { const a = await S.getAudio(id); if (a) eng.addSource(id, a.data, a.sr); } catch (e) { /* ignore */ } }
+  if (ids.length) { setSaved('Gespeichert'); if (st.view === 'studio') renderTimeline(); }
+  for (const tr of P.tracks) for (const c of tr.clips) if (tr.shift) eng.whenReady(c.srcId, tr.shift);
+  updateHandoff();
+}
+
+// ---------- Ansichten ----------
+const VIEWS = ['noten', 'stimmen', 'studio', 'projekte'];
+function route() {
+  const inc = /^#stueck=([\w-]+)/.exec(location.hash);
+  if (inc) {
+    history.replaceState(null, '', location.pathname + location.search + '#studio');
+    importPiece(inc[1]).then(() => route());
+    return;
+  }
+  const v = VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'noten';
+  if (st.playMode && st.playMode !== 'studio' && v !== st.view) stopAll();
+  st.view = v;
+  $$('.view').forEach(e => { e.hidden = e.id !== 'v-' + v; });
+  $$('[data-nav]').forEach(a => a.classList.toggle('on', a.dataset.nav === v));
+  document.body.dataset.view = v;
+  renderView(v, true);
+}
+function renderView(v, full) {
+  if (!P) return;
+  if (v === 'noten') renderNoten();
+  else if (v === 'stimmen') renderStimmen();
+  else if (v === 'studio') renderStudio(full);
+  else if (v === 'projekte') renderProjekte();
+}
+
+// ---------- Noten ----------
+const KEYS = [-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6];
+function fillKeySelect() {
+  const minor = P.score.mode === 'minor', sel = $('#nKey');
+  sel.innerHTML = KEYS.map(f => `<option value="${f}">${M.keyName(f, minor)}-${minor ? 'Moll' : 'Dur'} (klingt ${M.keyName(f - 2, minor)}-${minor ? 'Moll' : 'Dur'})</option>`).join('');
+  sel.value = P.score.keyFifths;
+}
+function fillPickupSelect() {
+  const m = meter(), opts = [[0, 'kein Auftakt'], [6, '1 Sechzehntel'], [12, '1 Achtel'], [18, '3 Sechzehntel'], [24, '1 Viertel'], [36, '3 Achtel'], [48, '2 Viertel'], [60, '5 Achtel'], [72, '3 Viertel'], [96, '4 Viertel']].filter(([t]) => t < m.barT);
+  $('#nPickup').innerHTML = opts.map(([t, l]) => `<option value="${t}">${l}</option>`).join('');
+  $('#nPickup').value = P.score.pickup;
+}
+function renderNoten() {
+  const s = P.score;
+  $('#nTitle').value = s.title || '';
+  $('#nMode').value = s.mode; fillKeySelect();
+  $('#nTime').value = `${s.num}/${s.den}`; $('#nTempo').value = s.tempo; fillPickupSelect();
+  if (document.activeElement !== $('#nText')) $('#nText').value = M.notesToText(s.notes, meter(), s.pickup);
+  drawMelody(); renderEditBar(); renderOcr();
+}
+function drawMelody() {
+  const ev = M.toEvents(P.score.notes), r = fRange();
+  st.staffs.mel = renderStaff($('#melStaff'), {
+    events: ev, meter: meter(), pickup: P.score.pickup, totalT: scoreTotalT(), clef: 'treble', keyFifths: P.score.keyFifths,
+    chords: $('#nChords').checked && st.arr ? A.chordMarks(st.arr, 1, 2) : null, selected: st.selNote,
+    onSelect: i => { st.selNote = i; drawMelody(); renderEditBar(); const n = P.score.notes[i]; if (n && n.p) previewNote(n.p); },
+    marks: it => M.midi(it.p) < r[0] || M.midi(it.p) > r[1],
+  });
+  const bad = M.checkBars(M.parseNotes($('#nText').value).notes, meter(), P.score.pickup);
+  $('#melInfo').textContent = P.score.notes.length ? `${P.score.notes.length} Noten · ${st.arr ? st.arr.measures.length - (P.score.pickup ? 1 : 0) : 0} Takte${P.score.pickup ? ' + Auftakt' : ''}${bad.length ? ` · Taktlänge prüfen: Takt ${bad.slice(0, 6).join(', ')}` : ''}` : 'Noch keine Noten – fotografiere deine Stimme oder tippe Noten ein.';
+}
+const DNAME = { 96: 'Ganze', 48: 'Halbe', 24: 'Viertel', 12: 'Achtel', 6: 'Sechzehntel', 3: 'Zweiunddreißigstel' };
+function durParts(d) {
+  for (const base of [96, 48, 24, 12, 6, 3]) {
+    if (d === base) return { base, dots: 0, trip: false };
+    if (d === base * 1.5) return { base, dots: 1, trip: false };
+    if (d === base * 1.75) return { base, dots: 2, trip: false };
+    if (d === base * 2 / 3) return { base, dots: 0, trip: true };
+  }
+  return { base: 24, dots: 0, trip: false };
+}
+const makeDur = (base, dots, trip) => trip ? base * 2 / 3 : base * (dots === 2 ? 1.75 : dots === 1 ? 1.5 : 1);
+function renderEditBar() {
+  const n = P.score.notes[st.selNote];
+  $('#editBar').classList.toggle('nosel', !n);
+  if (!n) { $('#selInfo').textContent = 'Note antippen zum Bearbeiten'; return; }
+  const q = durParts(n.d);
+  $('#selInfo').textContent = `${st.selNote + 1}. ${n.p ? M.deName(n.p) : 'Pause'} · ${q.dots ? 'punktierte ' : ''}${DNAME[q.base]}${q.trip ? ' (Triole)' : ''}${n.tie ? ' · gebunden' : ''}`;
+  $$('#editBar [data-ed^="d"]').forEach(b => b.classList.toggle('on', b.dataset.ed !== 'del' && b.dataset.ed !== 'dot' && 96 / +b.dataset.ed.slice(1) === q.base));
+  $('#editBar [data-ed="dot"]').classList.toggle('on', q.dots > 0);
+  $('#editBar [data-ed="trip"]').classList.toggle('on', q.trip);
+  $('#editBar [data-ed="tie"]').classList.toggle('on', !!n.tie);
+  $('#editBar [data-ed="rest"]').classList.toggle('on', !n.p);
+}
+function afterScoreEdit() {
+  recalc(); $('#nText').value = M.notesToText(P.score.notes, meter(), P.score.pickup);
+  drawMelody(); renderEditBar(); dirty();
+}
+function editNote(act) {
+  const notes = P.score.notes, i = st.selNote;
+  if (act === 'add') {
+    pushUndo();
+    const last = notes[notes.length - 1];
+    notes.push({ p: last && last.p ? { ...last.p } : { s: 35, a: 0 }, d: last ? last.d : 24, tie: false });
+    st.selNote = notes.length - 1; afterScoreEdit(); return;
+  }
+  if (i == null || !notes[i]) return;
+  if (act === 'prev' || act === 'next') { st.selNote = clamp(i + (act === 'next' ? 1 : -1), 0, notes.length - 1); drawMelody(); renderEditBar(); return; }
+  pushUndo();
+  const n = notes[i], kf = P.score.keyFifths;
+  switch (act) {
+    case 'up': case 'down': if (n.p) { const s = n.p.s + (act === 'up' ? 1 : -1); n.p = { s, a: M.keyAlter(M.mod(s, 7), kf) }; } break;
+    case 'sharp': if (n.p) n.p.a = Math.min(2, n.p.a + 1); break;
+    case 'flat': if (n.p) n.p.a = Math.max(-2, n.p.a - 1); break;
+    case 'natural': if (n.p) n.p.a = 0; break;
+    case 'octup': if (n.p) n.p.s += 7; break;
+    case 'octdown': if (n.p) n.p.s -= 7; break;
+    case 'dot': { const q = durParts(n.d), d = makeDur(q.base, q.dots ? 0 : 1, false); if (d === Math.round(d)) n.d = d; break; }
+    case 'trip': { const q = durParts(n.d); n.d = makeDur(q.base, 0, !q.trip); break; }
+    case 'rest': if (n.p) { n.lp = n.p; n.p = null; n.tie = false; } else { n.p = n.lp || { s: 35, a: 0 }; delete n.lp; } break;
+    case 'tie': n.tie = !n.tie && !!n.p; break;
+    case 'del': notes.splice(i, 1); st.selNote = notes.length ? Math.min(i, notes.length - 1) : null; break;
+    case 'ins': notes.splice(i + 1, 0, JSON.parse(JSON.stringify(n))); st.selNote = i + 1; break;
+    default: if (/^d\d+$/.test(act)) { const q = durParts(n.d), d = makeDur(96 / +act.slice(1), q.dots, q.trip); if (d === Math.round(d)) n.d = d; }
+  }
+  afterScoreEdit();
+  if (n.p && ['up', 'down', 'sharp', 'flat', 'natural', 'octup', 'octdown', 'rest'].includes(act)) previewNote(n.p);
+}
+async function previewNote(p) {
+  await eng.ensure();
+  eng.synthNote(eng.ctx, eng.guide, eng.ctx.currentTime + 0.02, 0.35, M.midi(p) - 2, 'brass', 0.9);
+}
+let textTimer = null, textUndo = false;
+function onTextInput() {
+  clearTimeout(textTimer);
+  textTimer = setTimeout(() => {
+    const r = M.parseNotes($('#nText').value);
+    const err = $('#nTextErr');
+    if (r.errors.length) { err.textContent = r.errors.slice(0, 4).join(' · '); err.hidden = false; return; }
+    err.hidden = true;
+    if (!textUndo) { pushUndo(); textUndo = true; }
+    P.score.notes = r.notes.map(n => ({ p: n.p, d: n.d, tie: n.tie }));
+    st.selNote = null; recalc(); drawMelody(); renderEditBar(); dirty();
+  }, 450);
+}
+async function changeKey(newF) {
+  const oldF = P.score.keyFifths; if (newF === oldF) return;
+  const how = P.score.notes.length ? await dialog({
+    title: 'Tonart ändern', html: '<p>Was soll mit den Noten passieren?</p><p class="muted">„Vorzeichen anpassen“ korrigiert eine falsch erkannte Tonart (z.&nbsp;B. h → b). „Transponieren“ verschiebt das ganze Stück.</p>',
+    actions: [{ label: 'Abbrechen', value: null }, { label: 'Nur Vorzeichen', value: 'sig' }, { label: 'Vorzeichen anpassen', value: 'adapt' }, { label: 'Transponieren', value: 'trans', primary: true }],
+  }) : 'sig';
+  if (!how) { fillKeySelect(); return; }
+  pushUndo();
+  if (how === 'adapt') P.score.notes.forEach(n => { if (n.p) { const L = M.mod(n.p.s, 7); n.p.a += M.keyAlter(L, newF) - M.keyAlter(L, oldF); } });
+  if (how === 'trans') {
+    const df = newF - oldF; let ds = M.mod(7 * df, 12); if (ds > 6) ds -= 12; let dl = M.mod(4 * df, 7); if (dl > 3) dl -= 7;
+    if (Math.sign(ds) !== Math.sign(dl) && ds && dl) dl += ds > 0 ? 7 : -7;
+    P.score.notes.forEach(n => { if (n.p) n.p = M.tr(n.p, dl, ds); });
+  }
+  P.score.keyFifths = newF; P.arr.chordOverrides = {};
+  afterScoreEdit(); fillKeySelect();
+}
+
+// Notenerkennung
+function renderOcr() {
+  const box = $('#ocrThumbs');
+  box.innerHTML = st.ocrImages.map((b, i) => `<figure><img alt="Notenbild ${i + 1}" src="${b.url}"><button class="x" data-ocrdel="${i}" aria-label="Bild entfernen">×</button></figure>`).join('');
+  $('#ocrRun').hidden = !st.ocrImages.length;
+  const art = st.caps.inArtifact;
+  $('#ocrClaude').hidden = !art; $('#ocrLink').hidden = art;
+  $('#ocrHint').textContent = st.caps.sample ? 'Die Erkennung macht Claude – ohne eigenen Schlüssel.'
+    : st.caps.sampleChecked ? 'Notenerkennung ist gerade nicht verfügbar – Noten bitte eintippen oder MusicXML laden.' : 'Claude-Erkennung wird vorbereitet …';
+}
+async function addOcrFiles(files) {
+  for (const f of files) {
+    if (!f.type.startsWith('image/')) continue;
+    try { const b = await shrinkImage(f); b.url = URL.createObjectURL(b); st.ocrImages.push(b); } catch (e) { toast(e.message); }
+  }
+  renderOcr();
+}
+async function runOcr() {
+  if (!st.ocrImages.length) return;
+  const status = $('#ocrStatus'); status.hidden = false;
+  const btn = $('#ocrRun'); btn.disabled = true;
+  try {
+    let sample = st.caps.sample;
+    if (sample && sample.limits) { try { const l = await sample.limits(); if (!l.images) sample = null; } catch (e) { /* ignore */ } }
+    if (!sample) throw new Error('Die Notenerkennung ist gerade nicht verfügbar.');
+    const r = await recognize(st.ocrImages, { sample, onStatus: t => { status.textContent = t; } });
+    const parsed = M.parseNotes(r.text);
+    const met = M.meterInfo(r.num, r.den);
+    const bad = M.checkBars(parsed.notes, met, r.pickup);
+    const bars = Math.round((parsed.notes.reduce((s, n) => s + n.d, 0) - r.pickup) / met.barT);
+    status.hidden = true;
+    const ok = await dialog({
+      title: 'Noten erkannt', wide: true,
+      html: `<dl class="kv"><dt>Titel</dt><dd>${esc(r.title || '–')}</dd><dt>Tonart (notiert)</dt><dd>${esc(M.keyName(r.keyFifths, r.mode === 'minor'))}-${r.mode === 'minor' ? 'Moll' : 'Dur'}</dd><dt>Takt</dt><dd>${r.num}/${r.den}${r.pickup ? ' mit Auftakt' : ''}</dd><dt>Umfang</dt><dd>${parsed.notes.length} Noten, ca. ${bars} Takte</dd></dl>
+        ${parsed.errors.length ? `<p class="warn">Nicht lesbar: ${esc(parsed.errors.slice(0, 5).join(' · '))}</p>` : ''}
+        ${bad.length ? `<p class="warn">Taktlänge stimmt nicht in Takt ${esc(bad.slice(0, 8).join(', '))} – bitte dort prüfen.</p>` : ''}
+        ${r.remarks ? `<p class="muted">Hinweis von Claude: ${esc(r.remarks)}</p>` : ''}
+        <p>Die Erkennung kann Fehler enthalten. Kontrolliere die Noten danach und tippe falsche Noten zum Korrigieren an.</p>`,
+      actions: [{ label: 'Verwerfen', value: false }, { label: 'Übernehmen', value: true, primary: true }],
+    });
+    if (ok) {
+      pushUndo();
+      Object.assign(P.score, { title: r.title || P.score.title, keyFifths: r.keyFifths, mode: r.mode, num: r.num, den: r.den, pickup: r.pickup < met.barT ? r.pickup : 0, notes: parsed.notes.map(n => ({ p: n.p, d: n.d, tie: n.tie })) });
+      if (r.tempo) P.score.tempo = r.tempo;
+      if (r.title && (P.name === 'Neues Stück' || !P.name)) { P.name = r.title; $('#projName').value = P.name; }
+      P.arr.chordOverrides = {}; st.selNote = null;
+      recalc(); renderNoten(); dirty();
+    }
+  } catch (e) {
+    status.hidden = true;
+    const msg = e && e.code === 'not_granted' ? 'Claude-Zugriff wurde nicht erlaubt.' : e && e.code === 'rate_limited' ? 'Gerade zu viele Anfragen – bitte kurz warten.' : (e && e.message) || String(e);
+    dialog({ title: 'Erkennung fehlgeschlagen', html: `<p>${esc(msg)}</p>` });
+  } finally { btn.disabled = false; }
+}
+async function importXmlFile(file) {
+  try {
+    let text;
+    if (/\.mxl$/i.test(file.name)) {
+      const z = await S.readZip(await file.arrayBuffer());
+      const cont = z['META-INF/container.xml'] ? new TextDecoder().decode(z['META-INF/container.xml']) : '';
+      const m = /full-path="([^"]+)"/.exec(cont);
+      const key = m ? m[1] : Object.keys(z).find(k => /\.(xml|musicxml)$/i.test(k) && !k.startsWith('META-INF'));
+      text = new TextDecoder().decode(z[key]);
+    } else text = await file.text();
+    const { doc, parts } = partsInXml(text);
+    const res = await dialog({
+      title: 'MusicXML öffnen',
+      html: `<label class="fld">Stimme<select id="xPart">${parts.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}</select></label>
+        <label class="fld">Notiert für<select id="xTr"><option value="auto">automatisch erkennen</option><option value="b">B-Instrument (Flügelhorn, Trompete, Klarinette)</option><option value="c">C – klingend (Klavier, Gesang, Flöte)</option><option value="es">Es-Instrument (Es-Horn, Altsax)</option><option value="f">F-Horn</option><option value="tenor">Tenorhorn/Bariton in B (Violinschlüssel)</option></select></label>`,
+      actions: [{ label: 'Abbrechen', value: null }, { label: 'Laden', primary: true, value: w => ({ part: $('#xPart', w).value, tr: $('#xTr', w).value }) }],
+    });
+    if (!res) return;
+    const r = importPart(doc, res.part, res.tr);
+    pushUndo();
+    Object.assign(P.score, { title: r.title || P.score.title, keyFifths: r.keyFifths, mode: r.mode, num: r.num, den: r.den, pickup: r.pickup, notes: r.notes });
+    if (r.tempo) P.score.tempo = r.tempo;
+    P.arr.chordOverrides = {}; st.selNote = null; recalc(); renderNoten(); dirty();
+    toast(`${r.notes.length} Noten geladen`);
+  } catch (e) { dialog({ title: 'Datei nicht lesbar', html: `<p>${esc(e.message || e)}</p>` }); }
+}
+
+// ---------- Vorhören (Synthesizer) ----------
+function partNoteEvents(events, transposeSemis, timbre, vel) {
+  const s = spt(), out = [];
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]; if (!e.p) continue;
+    const prev = events[i - 1];
+    if (prev && prev.p && prev.tie && M.midi(prev.p) === M.midi(e.p) && prev.t + prev.d === e.t) { out[out.length - 1].dur += e.d * s; continue; }
+    out.push({ type: 'note', t: e.t * s, dur: e.d * s, midi: M.midi(e.p) + transposeSemis, timbre, vel });
+  }
+  return out;
+}
+function clickEvents(from, to, ciDur, metroOn) {
+  const m = meter(), s = spt(), beat = m.beatT * s, bar = m.barT * s, pick = P.score.pickup * s, out = [];
+  if (ciDur > 0) { const n = Math.round(ciDur / beat); for (let k = 0; k < n; k++) out.push({ type: 'click', t: from - ciDur + k * beat, accent: k === 0 }); }
+  if (metroOn) {
+    let k = Math.ceil((from - pick) / beat - 1e-6);
+    for (let t = pick + k * beat; t < to; k++, t = pick + k * beat) {
+      if (t < -1e-6) continue;
+      const inBar = M.mod(Math.round((t - pick) / beat), m.beats);
+      out.push({ type: 'click', t, accent: inBar === 0 && t >= pick - 1e-6 });
+    }
+  }
+  return out;
+}
+async function playPreview(kind) {
+  if (st.playMode) { const was = st.playMode; stopAll(); if (was === kind) return; }
+  if (!st.arr && kind !== 'mel') return toast('Erst Noten eingeben');
+  await eng.ensure();
+  let events = [];
+  if (kind === 'mel') events = partNoteEvents(M.toEvents(P.score.notes), -2, 'brass', 1);
+  else if (kind === 'band') for (const p of st.arr.parts) events.push(...partNoteEvents(p.concert, 0, A.INSTR[p.inst].timbre, ROLE_VEL[p.role] || 0.6));
+  else if (kind === 'part') {
+    const p = st.arr.parts.find(x => x.id === st.partView); if (!p) return;
+    events = st.partMode === 'flg' ? partNoteEvents(p.flg.events, -2, 'brass', 1) : partNoteEvents(p.concert, 0, A.INSTR[p.inst].timbre, 1);
+  }
+  const end = scoreTotalT() * spt();
+  if (kind === 'mel' && $('#nClick').checked) events.push(...clickEvents(0, end, 0, true));
+  eng.play({ tracks: [], fromPos: 0, events });
+  st.playMode = kind; st.playEnd = end + 0.3;
+  updatePlayButtons();
+}
+function updatePlayButtons() {
+  const map = { mel: '#nPlay', band: '#aPlayBand', part: '#aPlayPart' };
+  for (const [k, sel] of Object.entries(map)) { const b = $(sel); if (b) { b.classList.toggle('on', st.playMode === k); b.querySelector('span').textContent = st.playMode === k ? 'Stopp' : b.dataset.label; } }
+  $('#tPlay').classList.toggle('on', st.playMode === 'studio');
+  $('#tPlay').setAttribute('aria-label', st.playMode === 'studio' ? 'Stopp' : 'Abspielen');
+  $('#tPlay').innerHTML = st.playMode === 'studio' ? '<svg><use href="#i-stop"/></svg>' : '<svg><use href="#i-play"/></svg>';
+  $('#tRec').classList.toggle('on', !!st.rec);
+}
+function stopAll() {
+  if (st.rec) { finishRecording(); return; }
+  eng.stop(); st.playMode = null;
+  for (const k in st.staffs) if (st.staffs[k]) st.staffs[k].setCursor(null);
+  if ($('#tPlay')) updatePlayButtons();
+}
+
+// ---------- Stimmen ----------
+const OCT_HINT = s => s === 0 ? 'wie notiert' : `Aufnahme klingt ${Math.abs(s / 12)} Okt. ${s < 0 ? 'tiefer' : 'höher'}`;
+function rangeOptions(sel) {
+  const out = [];
+  for (let m = 50; m <= 86; m++) { const p = M.spellMidi(m, 0); out.push(`<option value="${m}"${m === sel ? ' selected' : ''}>${esc(M.deName(p))}</option>`); }
+  return out.join('');
+}
+function renderStimmen() {
+  $('#aPreset').value = P.arr.preset || 'boehmisch';
+  $('#aStyle').value = P.arr.style; $('#aRate').value = P.arr.chordRate;
+  const r = fRange(); $('#aLo').innerHTML = rangeOptions(r[0]); $('#aHi').innerHTML = rangeOptions(r[1]);
+  renderChordRow(); renderPartList(); renderPartView();
+}
+function barNum(t) { const m = meter(), pk = P.score.pickup; return pk && t < pk ? 0 : Math.floor((t - pk) / m.barT) + 1; }
+function renderChordRow() {
+  const box = $('#chordRow');
+  if (!st.arr) { box.innerHTML = '<p class="muted">Noch keine Melodie – Akkorde entstehen automatisch aus den Noten.</p>'; return; }
+  box.innerHTML = st.arr.segs.map((s, i) => `<label class="chd${s.auto ? '' : ' fixed'}"><small>${s.pickup ? 'Auftakt' : s.bar ? 'Takt ' + barNum(s.t0) : '&nbsp;'}</small><select data-seg="${i}" aria-label="Akkord ${i + 1}">${st.arr.cands.map(c => `<option value="${c.id}"${c === s.chord ? ' selected' : ''}>${esc(A.chordLabel(c, 1, 2))}</option>`).join('')}</select></label>`).join('');
+}
+function renderPartList() {
+  const instOpts = sel => Object.entries(A.INSTR).map(([k, v]) => `<option value="${k}"${k === sel ? ' selected' : ''}>${esc(v.name)}</option>`).join('');
+  const roleOpts = sel => Object.entries(A.ROLES).map(([k, v]) => `<option value="${k}"${k === sel ? ' selected' : ''}>${esc(v)}</option>`).join('');
+  $('#partList').innerHTML = P.arr.parts.map(pt => {
+    const res = st.arr && st.arr.parts.find(x => x.id === pt.id);
+    return `<div class="prow${pt.on === false ? ' off' : ''}" data-id="${pt.id}" style="--c:${COLORS[pt.inst]}">
+      <input type="checkbox" data-k="on" aria-label="Stimme verwenden"${pt.on !== false ? ' checked' : ''}>
+      <b class="pl">${esc(res ? res.label : A.INSTR[pt.inst].name)}</b>
+      <select data-k="inst" aria-label="Instrument">${instOpts(pt.inst)}</select>
+      <select data-k="role" aria-label="Aufgabe">${roleOpts(pt.role)}</select>
+      <span class="hint">${res ? esc(OCT_HINT(res.flg.shift)) + (res.flg.outOfRange ? ` · <em>${res.flg.outOfRange} Noten außerhalb deines Umfangs</em>` : '') : ''}</span>
+      <span class="pbtns"><button class="btn sm" data-pact="view"${res ? '' : ' disabled'}>Noten</button><button class="btn sm ghost" data-pact="del" aria-label="Stimme entfernen">×</button></span>
+    </div>`;
+  }).join('');
+}
+function renderPartView() {
+  const chips = $('#partChips'), host = $('#partStaff'), info = $('#partInfo');
+  if (!st.arr || !st.arr.parts.length) { chips.innerHTML = ''; host.innerHTML = '<p class="muted pad">Noch keine Stimmen.</p>'; info.textContent = ''; return; }
+  chips.innerHTML = st.arr.parts.map(p => `<button class="chip${p.id === st.partView ? ' on' : ''}" data-part="${p.id}" style="--c:${COLORS[p.inst]}">${esc(p.label)}</button>`).join('');
+  $$('#partMode button').forEach(b => b.classList.toggle('on', b.dataset.mode === st.partMode));
+  const p = st.arr.parts.find(x => x.id === st.partView) || st.arr.parts[0];
+  st.partView = p.id;
+  const inst = A.INSTR[p.inst], v = st.partMode === 'flg' ? p.flg : p.orig;
+  const r = fRange();
+  info.innerHTML = st.partMode === 'flg'
+    ? `<b>${esc(p.label)}</b> · ${esc(A.ROLES[p.role])} · für Flügelhorn in B notiert · ${esc(OCT_HINT(p.flg.shift))}${p.flg.outOfRange ? ` · <em>${p.flg.outOfRange} Noten außerhalb deines Umfangs (orange)</em>` : ''}`
+    : `<b>${esc(p.label)}</b> · Originalstimme ${inst.iv[1] ? `in ${inst.iv[1] === 2 ? 'B' : inst.iv[1] === 14 ? 'B (eine Oktave tiefer klingend)' : inst.iv[1] === 7 ? 'F' : inst.iv[1] === 9 || inst.iv[1] === -3 ? 'Es' : ''}` : 'in C'} · ${inst.clef === 'bass' ? 'Bassschlüssel' : 'Violinschlüssel'}`;
+  const iv = st.partMode === 'flg' ? [1, 2] : inst.iv;
+  st.staffs.part = renderStaff(host, {
+    events: v.events, meter: meter(), pickup: P.score.pickup, totalT: st.arr.totalT, clef: v.clef, keyFifths: v.keyFifths,
+    chords: A.chordMarks(st.arr, iv[0], iv[1]),
+    marks: st.partMode === 'flg' ? it => M.midi(it.p) < r[0] || M.midi(it.p) > r[1] : null,
+  });
+}
+function applyPreset(key) {
+  P.arr.preset = key; P.arr.parts = A.newParts(key);
+  if (key === 'choral') P.arr.style = 'choral';
+}
+function exportArrangement(mode) {
+  if (!st.arr) return toast('Erst Noten eingeben');
+  const parts = st.arr.parts.map((p, i) => {
+    const inst = A.INSTR[p.inst];
+    const v = mode === 'flg' ? p.flg : p.orig;
+    const iv = mode === 'flg' ? [1, 2] : inst.iv;
+    return { name: mode === 'flg' ? `${p.label} (für Flügelhorn)` : p.label, events: v.events, keyFifths: v.keyFifths, clef: v.clef, transpose: mode === 'flg' ? [1 + 7 * p.flg.k, 2 + 12 * p.flg.k] : inst.iv, chords: i === 0 ? st.arr.segs.map(s => ({ t: s.t0, chord: s.chord, dl: iv[0], ds: iv[1] })) : null };
+  });
+  const xml = exportXml(P.score.title || P.name, P.score.num, P.score.den, P.score.pickup, st.arr.totalT, P.score.tempo, parts);
+  saveFile(new Blob([xml], { type: 'application/vnd.recordare.musicxml+xml' }), `${(P.score.title || P.name).replace(/[\\/:*?"<>|]/g, '')} – ${mode === 'flg' ? 'Flügelhorn' : 'Original'}.musicxml`);
+}
+function syncTracksFromParts() {
+  if (!st.arr) return toast('Erst Noten eingeben');
+  pushUndo();
+  let added = 0;
+  for (const pt of st.arr.parts) {
+    const tr = P.tracks.find(t => t.partId === pt.id);
+    if (!tr) { P.tracks.push(trackForPart(pt)); added++; }
+    else { tr.name = pt.label; if (!tr.clips.length) tr.shift = pt.flg.shift; }
+  }
+  if (!st.armed && P.tracks[0]) st.armed = P.ui.armed = P.tracks[0].id;
+  dirty();
+  toast(added ? `${added} Spuren angelegt` : 'Spuren sind aktuell');
+  location.hash = '#studio';
+}
+
+// ---------- Studio ----------
+async function refreshInputs() {
+  const sel = $('#inDev');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) { sel.innerHTML = '<option value="">Standard-Mikrofon</option>'; return; }
+  let devs = [];
+  try { devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput'); } catch (e) { /* ignore */ }
+  const cur = S.settings.get('deviceId', '');
+  sel.innerHTML = '<option value="">Standard-Mikrofon</option>' + devs.filter(d => d.deviceId && d.deviceId !== 'default').map((d, i) => `<option value="${esc(d.deviceId)}">${esc(d.label || 'Mikrofon ' + (i + 1))}</option>`).join('');
+  sel.value = devs.some(d => d.deviceId === cur) ? cur : '';
+}
+const isBT = label => /dji|bluetooth|hands.?free|headset|airpods|\bbt\b|wireless/i.test(label || '');
+function latencyKey() { return 'lat:' + ((eng.mic && eng.mic.label) || S.settings.get('deviceId', '') || 'default'); }
+function latency() { const v = S.settings.get(latencyKey(), null); return v != null ? v : (eng.ctx ? eng.defaultLatency() : 0.04); }
+function renderMicState() {
+  const on = !!eng.mic;
+  $('#micBtn').textContent = on ? 'Mikrofon aus' : 'Mikrofon an';
+  $('#micBtn').classList.toggle('on', on);
+  const lab = on ? eng.mic.label || 'Mikrofon' : '';
+  $('#micInfo').innerHTML = on ? `${esc(lab)}${eng.mic.settings.sampleRate ? ` · ${Math.round(eng.mic.settings.sampleRate / 1000)} kHz` : ''}${isBT(lab) ? ' · <b>Bluetooth: bitte Latenz messen</b>' : ''}` : 'Mikrofon ist aus';
+  $('#latVal').textContent = Math.round(latency() * 1000) + ' ms';
+}
+async function toggleMic(forceOn) {
+  if (eng.mic && !forceOn) { eng.closeMic(); renderMicState(); return true; }
+  if (eng.mic) return true;
+  try {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw Object.assign(new Error('nomedia'), { name: 'NotSupported' });
+    await eng.openMic(S.settings.get('deviceId', '') || undefined);
+    await refreshInputs(); renderMicState(); return true;
+  } catch (e) {
+    const blocked = st.caps.inArtifact || e.name === 'NotAllowedError' || e.name === 'SecurityError' || e.name === 'NotSupported';
+    dialog({
+      title: 'Mikrofon nicht verfügbar',
+      html: st.caps.inArtifact
+        ? `<p>In Claude darf die Seite nicht aufs Mikrofon zugreifen. Aufgenommen wird im Aufnahme-Studio – dein Stück wird mitgenommen.</p><p><a class="btn primary" href="${esc(st.handoff || APP_URL)}" target="_blank" rel="noopener">Im Aufnahme-Studio öffnen</a></p><p class="muted">Alternativ kannst du hier Aufnahmen aus einer Rekorder-App importieren.</p>`
+        : blocked ? '<p>Der Browser hat den Mikrofonzugriff verweigert. Erlaube das Mikrofon in den Seiteneinstellungen (Schloss-Symbol neben der Adresse) und versuche es erneut.</p>'
+          : `<p>${esc(e.message || e.name)}</p><p>Ist das DJI Mic Mini verbunden? Bei Bluetooth: in den Bluetooth-Einstellungen des Geräts koppeln, dann hier „Standard-Mikrofon“ oder den Eintrag des Mikrofons wählen.</p>`,
+    });
+    return false;
+  }
+}
+async function calibrate() {
+  const ok = await toggleMic(true); if (!ok) return;
+  const go = await dialog({
+    title: 'Latenz messen',
+    html: `<p>Die App spielt 8 Klicks und misst, wann sie im Mikrofon ankommen. So passen deine Aufnahmen genau zu den anderen Spuren.</p>
+      <ol><li><b>Ohne Kopfhörer:</b> Lautsprecher laut stellen, Mikrofon in die Nähe halten.</li><li><b>Mit Kopfhörer:</b> spiele auf jeden Klick einen ganz kurzen, kräftigen Ton (gestoßen).</li></ol>
+      <p class="muted">Aktuell: ${Math.round(latency() * 1000)} ms</p>`,
+    actions: [{ label: 'Abbrechen', value: false }, { label: 'Messung starten', value: true, primary: true }],
+  });
+  if (!go) return;
+  toast('Messung läuft … bitte ruhig sein', 6000);
+  try {
+    const r = await eng.calibrate();
+    if (r.latency == null) { dialog({ title: 'Keine Klicks gefunden', html: `<p>Nur ${r.found} von 8 Klicks wurden erkannt. Bitte lauter stellen oder näher ans Mikrofon gehen und erneut messen.</p>` }); return; }
+    const ms = Math.round(r.latency * 1000);
+    const take = await dialog({ title: 'Latenz gemessen', html: `<p class="big">${ms} ms</p><p class="muted">${r.found} von 8 Klicks erkannt.</p>`, actions: [{ label: 'Verwerfen', value: false }, { label: 'Übernehmen', value: true, primary: true }] });
+    if (take) { S.settings.set(latencyKey(), r.latency); renderMicState(); }
+  } catch (e) { dialog({ title: 'Messung fehlgeschlagen', html: `<p>${esc(e.message || e)}</p>` }); }
+}
+async function editLatency() {
+  const v = await dialog({
+    title: 'Latenz einstellen',
+    html: `<label class="fld">Verzögerung in Millisekunden<input type="number" id="latIn" inputmode="numeric" min="0" max="1000" value="${Math.round(latency() * 1000)}"></label><p class="muted">Wird von jeder neuen Aufnahme abgezogen. Bluetooth liegt oft bei 150–300 ms, USB bei 10–40 ms.</p>`,
+    actions: [{ label: 'Messen …', value: 'measure' }, { label: 'Abbrechen', value: null }, { label: 'Übernehmen', primary: true, value: w => +$('#latIn', w).value }],
+  });
+  if (v === 'measure') return calibrate();
+  if (v != null && isFinite(v)) { S.settings.set(latencyKey(), clamp(v, 0, 1000) / 1000); renderMicState(); }
+}
+
+function renderStudio(full) {
+  $('#oMetro').checked = st.metro; $('#oCount').checked = st.countIn; $('#oGuide').checked = st.guideOn; $('#oSnap').checked = st.snap;
+  $('#mixRev').value = P.mix.reverb; $('#mixMaster').value = P.mix.master;
+  $('#tempoInfo').textContent = `${P.score.num}/${P.score.den} · ♩ ${P.score.tempo}`;
+  if (full) refreshInputs();
+  renderMicState();
+  renderRecNotes(); renderTimeline(); renderClipBar(); updateTransportInfo();
+}
+function armedTrack() { return P.tracks.find(t => t.id === st.armed) || null; }
+function renderRecNotes() {
+  const tr = armedTrack(), host = $('#recStaff'), cap = $('#recNotesCap');
+  const part = tr && tr.partId && st.arr ? st.arr.parts.find(p => p.id === tr.partId) : null;
+  if (!part) {
+    host.innerHTML = `<p class="muted pad">${tr ? 'Diese Spur ist mit keiner Stimme verbunden (⋯ → Stimme).' : 'Wähle mit ● eine Spur zum Aufnehmen.'}</p>`;
+    cap.textContent = tr ? tr.name : 'Keine Spur gewählt'; st.staffs.rec = null; return;
+  }
+  cap.innerHTML = `<b>${esc(part.label)}</b> – für Flügelhorn · ${esc(OCT_HINT(tr.shift))}`;
+  st.staffs.rec = renderStaff(host, { events: part.flg.events, meter: meter(), pickup: P.score.pickup, totalT: st.arr.totalT, clef: 'treble', keyFifths: part.flg.keyFifths, chords: A.chordMarks(st.arr, 1, 2) });
+}
+function timelineLen() {
+  let end = scoreTotalT() * spt() + 4;
+  for (const t of P.tracks) for (const c of t.clips) end = Math.max(end, c.start + c.dur + 4);
+  return Math.max(end, 20);
+}
+function projectEnd() {
+  let end = 0;
+  for (const t of P.tracks) for (const c of t.clips) end = Math.max(end, c.start + c.dur);
+  return end;
+}
+function renderTimeline() {
+  const tl = $('#tl'), HW = headW(), len = timelineLen(), W = Math.ceil(len * st.pps);
+  const m = meter(), s = spt(), barPx = m.barT * s * st.pps, beatPx = m.beatT * s * st.pps, pickPx = P.score.pickup * s * st.pps;
+  const grid = `background-size:${barPx}px 100%,${beatPx >= 7 ? beatPx : barPx}px 100%;background-position:${pickPx % barPx}px 0,${pickPx % beatPx}px 0`;
+  const step = Math.max(1, Math.ceil(34 / barPx));
+  let ruler = '';
+  const nb = Math.ceil((len - P.score.pickup * s) / (m.barT * s)) + 1;
+  for (let b = 0; b < nb; b += step) ruler += `<span style="left:${pickPx + b * barPx}px">${b + 1}</span>`;
+  const sl = tl.scrollLeft, stp = tl.scrollTop;
+  tl.innerHTML = `<div class="tl-inner" style="width:${HW + W}px">
+    <div class="tl-row ruler-row"><div class="corner">Takt</div><div class="ruler" style="width:${W}px">${ruler}</div></div>
+    ${P.tracks.map(tr => `<div class="tl-row" data-track="${tr.id}" style="--c:${tr.color}">
+      <div class="th${tr.id === st.armed ? ' armed' : ''}">
+        <div class="th1"><button class="arm${tr.id === st.armed ? ' on' : ''}" data-ta="arm" aria-label="Für Aufnahme wählen" title="Für Aufnahme wählen"></button><button class="tname" data-ta="menu">${esc(tr.name)}</button></div>
+        <div class="th2"><button class="ms${tr.mute ? ' on' : ''}" data-ta="mute" aria-label="Stumm">M</button><button class="ms${tr.solo ? ' on' : ''}" data-ta="solo" aria-label="Solo">S</button><input type="range" class="vol" data-ta="vol" min="0" max="1.5" step="0.01" value="${tr.vol}" aria-label="Lautstärke ${esc(tr.name)}"></div>
+        <div class="th3">${tr.shift ? (tr.shift > 0 ? '+' : '') + tr.shift + ' HT' : 'Originallage'} · ${esc(TONES[tr.tone] || 'Neutral')}</div>
+      </div>
+      <div class="lane" style="width:${W}px;${grid}">${tr.clips.map(c => clipHTML(tr, c)).join('')}</div>
+    </div>`).join('')}
+    <div class="tl-row add-row"><div class="th add"><button class="btn sm" data-ta="add">+ Spur</button></div><div class="lane" style="width:${W}px;${grid}"></div></div>
+    <div class="ph" id="ph"></div><div class="recbox" id="recbox" hidden></div>
+  </div>`;
+  tl.scrollLeft = sl; tl.scrollTop = stp;
+  for (const tr of P.tracks) for (const c of tr.clips) drawClip(tr, c);
+  positionPlayhead(st.playMode === 'studio' ? eng.pos() : st.playhead);
+}
+function clipHTML(tr, c) {
+  const src = P.sources[c.srcId];
+  return `<div class="clip${c.id === st.selClip ? ' sel' : ''}" data-clip="${c.id}" style="left:${c.start * st.pps}px;width:${Math.max(4, c.dur * st.pps)}px"><canvas></canvas><span class="cl">${esc(src ? src.name : 'Aufnahme')}</span><i class="hl"></i><i class="hr"></i></div>`;
+}
+function drawClip(tr, c) {
+  const el = $(`.clip[data-clip="${c.id}"]`); if (!el) return;
+  const cv = el.querySelector('canvas'), src = eng.bank.get(c.srcId);
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const W = Math.max(1, Math.min(8000, Math.round(c.dur * st.pps * dpr))), H = Math.max(10, Math.round((el.clientHeight || 56) * dpr));
+  cv.width = W; cv.height = H;
+  const g = cv.getContext('2d'); g.clearRect(0, 0, W, H);
+  const lab = el.querySelector('.cl');
+  if (!src) { lab.textContent = 'Audio fehlt'; return; }
+  const v = eng.variant(c.srcId, tr.shift);
+  const peaks = v.peaks, bps = src.sr / 256, gain = c.gain == null ? 1 : c.gain;
+  g.fillStyle = v.ready ? tr.color : '#8a8f8a';
+  for (let x = 0; x < W; x++) {
+    const t0 = c.offset + x / W * c.dur, t1 = c.offset + (x + 1) / W * c.dur;
+    const b0 = Math.floor(t0 * bps), b1 = Math.max(b0 + 1, Math.floor(t1 * bps));
+    let mx = 0; for (let b = b0; b < b1 && b < peaks.length; b++) if (peaks[b] > mx) mx = peaks[b];
+    const h = Math.min(H, Math.max(1, mx * gain * H * 0.95));
+    g.fillRect(x, (H - h) / 2, 1, h);
+  }
+  const name = P.sources[c.srcId] ? P.sources[c.srcId].name : 'Aufnahme';
+  lab.textContent = v.ready ? name : `${name} – Tonhöhe wird angepasst ${Math.round((v.progress || 0) * 100)} %`;
+}
+eng.onProgress = (key, f) => {
+  if (st.view !== 'studio') return;
+  const [srcId, shift] = key.split('|');
+  for (const tr of P.tracks) if (String(tr.shift) === shift) for (const c of tr.clips) if (c.srcId === srcId) {
+    if (f === 1) drawClip(tr, c);
+    else { const el = $(`.clip[data-clip="${c.id}"] .cl`); if (el) el.textContent = `Tonhöhe wird angepasst ${Math.round(f * 100)} %`; }
+  }
+};
+function positionPlayhead(pos) {
+  const ph = $('#ph'); if (!ph) return;
+  ph.style.transform = `translateX(${headW() + Math.max(0, pos || 0) * st.pps}px)`;
+}
+function findClip(id) { for (const tr of P.tracks) { const c = tr.clips.find(x => x.id === id); if (c) return { tr, c }; } return null; }
+function snapT(t) {
+  if (!st.snap) return Math.max(0, t);
+  const s = spt(), beat = meter().beatT * s, pick = P.score.pickup * s;
+  return Math.max(0, pick + Math.round((t - pick) / beat) * beat);
+}
+function renderClipBar() {
+  const f = st.selClip && findClip(st.selClip), bar = $('#clipBar');
+  bar.hidden = !f;
+  if (!f) return;
+  const src = P.sources[f.c.srcId];
+  $('#cbName').textContent = `${src ? src.name : 'Aufnahme'} · ${fmtSec(f.c.start)} – ${fmtSec(f.c.start + f.c.dur)}`;
+  $('#cbGain').value = f.c.gain == null ? 1 : f.c.gain;
+  $('#cbFade').value = String(f.c.fadeIn || 0.01);
+}
+function updateTransportInfo() {
+  const tr = armedTrack();
+  $('#tInfo').innerHTML = tr ? `Aufnahme auf <b>${esc(tr.name)}</b>` : 'Keine Aufnahmespur – wähle ● bei einer Spur';
+}
+function posLabel(pos) {
+  const m = meter(), s = spt(), pick = P.score.pickup * s;
+  if (pos < 0) return `Vorzähler ${Math.min(m.beats, Math.floor((pos + m.barT * s) / (m.beatT * s)) + 1)}`;
+  const rel = pos - pick, bar = Math.floor(rel / (m.barT * s)), beat = Math.floor(M.mod(rel, m.barT * s) / (m.beatT * s));
+  return rel < 0 ? `Auftakt` : `${bar + 1} | ${beat + 1}`;
+}
+function tracksForEngine(excludeId) {
+  return P.tracks.filter(t => t.id !== excludeId).map(t => ({ id: t.id, vol: t.vol, pan: t.pan, mute: t.mute, solo: t.solo, shift: t.shift, tone: t.tone, clips: t.clips }));
+}
+function guideEvents(tr) {
+  if (!st.guideOn || !tr || !tr.partId || !st.arr) return [];
+  const p = st.arr.parts.find(x => x.id === tr.partId);
+  return p ? partNoteEvents(p.flg.events, -2, 'brass', 0.7) : [];
+}
+async function studioPlay() {
+  if (st.playMode === 'studio') { stopAll(); return; }
+  stopAll();
+  await eng.ensure();
+  eng.setMaster(P.mix.master); eng.setReverb(P.mix.reverb);
+  const from = st.playhead, end = Math.max(projectEnd(), scoreTotalT() * spt());
+  const events = [...clickEvents(from, end, 0, st.metro), ...guideEvents(armedTrack()).filter(e => e.t + e.dur > from)];
+  const missing = eng.play({ tracks: tracksForEngine(), fromPos: from, events });
+  if (missing) toast('Einige Spuren werden noch bearbeitet und fehlen beim Abspielen.');
+  st.playMode = 'studio'; st.playEnd = end + 0.5; updatePlayButtons();
+}
+async function startRecording() {
+  if (st.rec) { stopAll(); return; }
+  let tr = armedTrack();
+  if (!tr) {
+    if (P.tracks.length) return toast('Wähle zuerst mit ● die Spur, auf der du aufnimmst.');
+    tr = addTrack('Flügelhorn'); st.armed = P.ui.armed = tr.id; renderTimeline();
+  }
+  stopAll();
+  const ok = await toggleMic(true); if (!ok) return;
+  await eng.ensure();
+  eng.setMaster(P.mix.master); eng.setReverb(P.mix.reverb);
+  const m = meter(), s = spt(), from = st.playhead;
+  const ci = st.countIn ? m.barT * s : 0;
+  const end = Math.max(projectEnd(), scoreTotalT() * spt()) + 600;
+  const events = [...clickEvents(from, end, ci, st.metro), ...guideEvents(tr).filter(e => e.t + e.dur > from)];
+  eng.startCapture();
+  eng.play({ tracks: tracksForEngine(tr.id), fromPos: from, preroll: ci, events });
+  st.rec = { trackId: tr.id, from, T0: eng.T0, lat: latency() };
+  st.playMode = 'studio'; st.playEnd = Infinity;
+  $('#recbox').hidden = false;
+  updatePlayButtons();
+}
+async function finishRecording() {
+  const rec = st.rec; st.rec = null;
+  eng.stop(); st.playMode = null;
+  const cap = await eng.stopCapture();
+  $('#recbox').hidden = true;
+  updatePlayButtons();
+  if (!cap || cap.data.length < cap.sr * 0.3) { toast('Aufnahme zu kurz'); return; }
+  const tr = P.tracks.find(t => t.id === rec.trackId); if (!tr) return;
+  const tl0 = rec.from + (cap.frame / cap.sr - rec.lat - rec.T0);
+  const start = Math.max(rec.from, tl0), offset = start - tl0, dur = cap.data.length / cap.sr - offset;
+  if (dur < 0.25) { toast('Aufnahme zu kurz'); return; }
+  const srcId = S.uid('a'), n = Object.values(P.sources).filter(x => x.track === tr.id).length + 1;
+  P.sources[srcId] = { name: `${tr.name} – Aufnahme ${n}`, dur: cap.data.length / cap.sr, sr: cap.sr, created: Date.now(), track: tr.id };
+  eng.addSource(srcId, cap.data, cap.sr);
+  try { await S.putAudio(srcId, cap.data, cap.sr); } catch (e) { toast('Aufnahme nur im Speicher – Projekt als Datei sichern!'); }
+  pushUndo();
+  trimOverlaps(tr, start, start + dur);
+  const clip = { id: S.uid('c'), srcId, start, offset, dur, gain: 1, fadeIn: 0.01, fadeOut: 0.02 };
+  tr.clips.push(clip); st.selClip = clip.id;
+  dirty(); renderTimeline(); renderClipBar();
+  if (tr.shift) eng.whenReady(srcId, tr.shift);
+  toast(`Aufnahme ${n} gespeichert`);
+}
+function trimOverlaps(tr, a, b) {
+  const out = [];
+  for (const c of tr.clips) {
+    const ce = c.start + c.dur;
+    if (ce <= a || c.start >= b) { out.push(c); continue; }
+    if (c.start < a) out.push({ ...c, dur: a - c.start });
+    if (ce > b) { const cut = b - c.start; out.push({ ...c, id: S.uid('c'), start: b, offset: c.offset + cut, dur: ce - b }); }
+  }
+  tr.clips = out;
+}
+function addTrack(name, partId) {
+  const pt = partId && st.arr ? st.arr.parts.find(p => p.id === partId) : null;
+  const tr = pt ? trackForPart(pt) : { id: S.uid('t'), name: name || `Spur ${P.tracks.length + 1}`, color: '#7a8a80', partId: null, vol: 0.8, pan: 0, mute: false, solo: false, shift: 0, tone: 'neutral', clips: [] };
+  P.tracks.push(tr); dirty();
+  return tr;
+}
+async function trackMenu(tr) {
+  const partOpts = '<option value="">– keine –</option>' + (st.arr ? st.arr.parts.map(p => `<option value="${p.id}"${p.id === tr.partId ? ' selected' : ''}>${esc(p.label)} (${esc(A.ROLES[p.role])})</option>`).join('') : '');
+  const shifts = [[-24, '2 Oktaven tiefer (Tuba)'], [-12, '1 Oktave tiefer (Tenorhorn, Posaune …)'], [-7, 'Quinte tiefer'], [-5, 'Quarte tiefer'], [0, 'Originallage'], [5, 'Quarte höher'], [7, 'Quinte höher'], [12, '1 Oktave höher (Klarinette)']];
+  if (!shifts.some(([v]) => v === tr.shift)) shifts.push([tr.shift, `${tr.shift} Halbtöne`]);
+  const res = await dialog({
+    title: 'Spur bearbeiten',
+    html: `<label class="fld">Name<input id="tmName" value="${esc(tr.name)}" maxlength="60"></label>
+      <label class="fld">Stimme (Noten beim Aufnehmen)<select id="tmPart">${partOpts}</select></label>
+      <label class="fld">Tonhöhe der Aufnahme<select id="tmShift">${shifts.map(([v, l]) => `<option value="${v}"${v === tr.shift ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select></label>
+      <label class="fld">Klang<select id="tmTone">${Object.entries(TONES).map(([k, v]) => `<option value="${k}"${k === tr.tone ? ' selected' : ''}>${esc(v)}</option>`).join('')}</select></label>
+      <label class="fld">Panorama (links – rechts)<input type="range" id="tmPan" min="-1" max="1" step="0.05" value="${tr.pan}"></label>`,
+    actions: [{ label: 'Spur löschen', value: 'del', danger: true }, { label: 'Abbrechen', value: null }, { label: 'Übernehmen', primary: true, value: w => ({ name: $('#tmName', w).value.trim() || tr.name, part: $('#tmPart', w).value || null, shift: +$('#tmShift', w).value, tone: $('#tmTone', w).value, pan: +$('#tmPan', w).value }) }],
+    onOpen: w => $('#tmPart', w).addEventListener('change', e => {
+      const p = st.arr && st.arr.parts.find(x => x.id === e.target.value);
+      if (p) { $('#tmShift', w).value = String(p.flg.shift); if (![...$('#tmShift', w).options].some(o => o.value === String(p.flg.shift))) $('#tmShift', w).insertAdjacentHTML('beforeend', `<option value="${p.flg.shift}" selected>${p.flg.shift} HT</option>`); $('#tmTone', w).value = A.INSTR[p.inst].tone; $('#tmName', w).value = p.label; }
+    }),
+  });
+  if (!res) return;
+  if (res === 'del') {
+    if (tr.clips.length && !await confirmDlg('Spur löschen?', `„${tr.name}“ mit ${tr.clips.length} Ausschnitt(en) löschen? Die Aufnahmen bleiben im Aufnahmen-Pool.`, 'Löschen', true)) return;
+    pushUndo(); P.tracks = P.tracks.filter(t => t !== tr); if (st.armed === tr.id) st.armed = P.ui.armed = null;
+  } else {
+    pushUndo();
+    const p = res.part && st.arr ? st.arr.parts.find(x => x.id === res.part) : null;
+    Object.assign(tr, { name: res.name, partId: res.part, shift: res.shift, tone: res.tone, pan: res.pan });
+    if (p) tr.color = COLORS[p.inst];
+    for (const c of tr.clips) if (tr.shift) eng.whenReady(c.srcId, tr.shift);
+  }
+  dirty(); renderStudio();
+}
+async function importAudio(files) {
+  let tr = armedTrack() || (st.selClip && findClip(st.selClip) ? findClip(st.selClip).tr : null);
+  if (!tr) tr = addTrack('Import');
+  for (const f of files) {
+    try {
+      const { data, sr } = await eng.decodeFile(await f.arrayBuffer());
+      const srcId = S.uid('a');
+      P.sources[srcId] = { name: f.name.replace(/\.[^.]+$/, ''), dur: data.length / sr, sr, created: Date.now(), track: tr.id };
+      eng.addSource(srcId, data, sr);
+      try { await S.putAudio(srcId, data, sr); } catch (e) { /* ignore */ }
+      pushUndo();
+      tr.clips.push({ id: S.uid('c'), srcId, start: st.playhead, offset: 0, dur: data.length / sr, gain: 1, fadeIn: 0.01, fadeOut: 0.02 });
+      if (tr.shift) eng.whenReady(srcId, tr.shift);
+    } catch (e) { toast(`„${f.name}“ konnte nicht gelesen werden`); }
+  }
+  dirty(); renderTimeline();
+}
+async function poolDialog() {
+  const ids = Object.keys(P.sources);
+  const used = id => P.tracks.reduce((n, t) => n + t.clips.filter(c => c.srcId === id).length, 0);
+  const html = ids.length ? `<div class="pool">${ids.map(id => { const s = P.sources[id]; return `<div class="pi" data-src="${id}"><div><b>${esc(s.name)}</b><small>${fmtSec(s.dur)} · ${used(id)}× verwendet · ${dateDE(s.created)}</small></div><span><button class="btn sm" data-pool="play">Anhören</button><button class="btn sm" data-pool="ins">Einfügen</button><button class="btn sm ghost" data-pool="del" aria-label="Löschen">×</button></span></div>`; }).join('')}</div><p class="muted">„Einfügen“ setzt die Aufnahme an der Abspielposition auf die Aufnahmespur.</p>` : '<p class="muted">Noch keine Aufnahmen.</p>';
+  await dialog({
+    title: 'Aufnahmen-Pool', html, wide: true, actions: [{ label: 'Schließen', value: true, primary: true }],
+    onOpen: (w, close) => w.addEventListener('click', async e => {
+      const b = e.target.closest('[data-pool]'); if (!b) return;
+      const id = b.closest('[data-src]').dataset.src, s = P.sources[id];
+      if (b.dataset.pool === 'play') {
+        stopAll(); await eng.ensure();
+        eng.play({ tracks: [{ id: 'pv', vol: 1, pan: 0, shift: 0, tone: 'neutral', clips: [{ srcId: id, start: 0, offset: 0, dur: s.dur }] }], fromPos: 0 });
+        st.playMode = 'pool'; st.playEnd = s.dur;
+      } else if (b.dataset.pool === 'ins') {
+        let tr = armedTrack(); if (!tr) tr = addTrack('Spur');
+        pushUndo(); tr.clips.push({ id: S.uid('c'), srcId: id, start: st.playhead, offset: 0, dur: s.dur, gain: 1, fadeIn: 0.01, fadeOut: 0.02 });
+        if (tr.shift) eng.whenReady(id, tr.shift);
+        dirty(); renderTimeline(); toast('Eingefügt auf ' + tr.name);
+      } else if (b.dataset.pool === 'del') {
+        const u = used(id);
+        if (u && !await confirmDlg('Aufnahme löschen?', `Die Aufnahme wird ${u}× verwendet. Alle Ausschnitte davon werden entfernt.`, 'Löschen', true)) return;
+        pushUndo();
+        P.tracks.forEach(t => { t.clips = t.clips.filter(c => c.srcId !== id); });
+        delete P.sources[id]; eng.removeSource(id); S.deleteAudio(id).catch(() => {});
+        dirty(); renderTimeline(); close(true); poolDialog();
+      }
+    }),
+  });
+  if (st.playMode === 'pool') stopAll();
+}
+function clipAction(act) {
+  const f = st.selClip && findClip(st.selClip); if (!f) return;
+  const { tr, c } = f;
+  if (act === 'split') {
+    const t = st.playhead;
+    if (t <= c.start + 0.02 || t >= c.start + c.dur - 0.02) return toast('Abspielposition liegt nicht im Ausschnitt');
+    pushUndo();
+    const cut = t - c.start;
+    tr.clips.push({ ...c, id: S.uid('c'), start: t, offset: c.offset + cut, dur: c.dur - cut });
+    c.dur = cut;
+  } else if (act === 'dup') {
+    pushUndo();
+    const n = { ...c, id: S.uid('c'), start: c.start + c.dur };
+    trimOverlaps(tr, n.start, n.start + n.dur); tr.clips.push(n); st.selClip = n.id;
+  } else if (act === 'del') {
+    pushUndo(); tr.clips = tr.clips.filter(x => x !== c); st.selClip = null;
+  } else if (act === 'nudgeL' || act === 'nudgeR') {
+    pushUndo(); c.start = Math.max(0, c.start + (act === 'nudgeR' ? 0.01 : -0.01));
+  } else if (act === 'copyTo') { copyClipTo(tr, c); return; }
+  dirty(); renderTimeline(); renderClipBar();
+}
+async function copyClipTo(tr, c) {
+  const opts = P.tracks.map(t => `<option value="${t.id}"${t === tr ? ' selected' : ''}>${esc(t.name)}</option>`).join('');
+  const res = await dialog({
+    title: 'Ausschnitt kopieren', html: `<label class="fld">Auf Spur<select id="cpT">${opts}</select></label><label class="fld">Ab Takt<input id="cpBar" type="number" inputmode="numeric" min="1" value="${barNum(c.start / spt()) || 1}"></label><p class="muted">Praktisch für Wiederholungen: gleiche Stelle später noch einmal verwenden.</p>`,
+    actions: [{ label: 'Abbrechen', value: null }, { label: 'Kopieren', primary: true, value: w => ({ t: $('#cpT', w).value, bar: +$('#cpBar', w).value }) }],
+  });
+  if (!res) return;
+  const dest = P.tracks.find(t => t.id === res.t); if (!dest) return;
+  const s = spt(), m = meter();
+  const barStart = P.score.pickup * s + Math.max(0, res.bar - 1) * m.barT * s;
+  const inBar = c.start - (P.score.pickup * s + Math.max(0, barNum(c.start / s) - 1) * m.barT * s);
+  pushUndo();
+  const n = { ...c, id: S.uid('c'), start: Math.max(0, barStart + (barNum(c.start / s) ? inBar : 0)) };
+  trimOverlaps(dest, n.start, n.start + n.dur); dest.clips.push(n);
+  if (dest.shift) eng.whenReady(n.srcId, dest.shift);
+  st.selClip = n.id; dirty(); renderTimeline(); renderClipBar();
+}
+
+// Zeitleiste: Ziehen, Trimmen, Positionieren
+let drag = null;
+function bindTimeline() {
+  const tl = $('#tl');
+  tl.addEventListener('pointerdown', e => {
+    if (e.button > 0) return;
+    const clipEl = e.target.closest('.clip');
+    if (clipEl) {
+      const f = findClip(clipEl.dataset.clip); if (!f) return;
+      if (st.selClip !== f.c.id) { st.selClip = f.c.id; $$('.clip.sel').forEach(x => x.classList.remove('sel')); clipEl.classList.add('sel'); renderClipBar(); }
+      drag = { kind: e.target.classList.contains('hl') ? 'l' : e.target.classList.contains('hr') ? 'r' : 'move', ...f, x0: e.clientX, y0: e.clientY, orig: { ...f.c }, moved: false, el: clipEl, target: f.tr.id };
+      clipEl.setPointerCapture(e.pointerId); e.preventDefault(); return;
+    }
+    const ruler = e.target.closest('.ruler');
+    const lane = e.target.closest('.lane');
+    if (ruler || lane) {
+      const rect = (ruler || lane).getBoundingClientRect();
+      const t = (e.clientX - rect.left) / st.pps;
+      if (lane && st.selClip) { st.selClip = null; $$('.clip.sel').forEach(x => x.classList.remove('sel')); renderClipBar(); }
+      if (!st.rec) seek(snapT(t));
+      if (ruler) { drag = { kind: 'seek', rect }; ruler.setPointerCapture(e.pointerId); }
+    }
+  });
+  tl.addEventListener('pointermove', e => {
+    if (!drag) return;
+    if (drag.kind === 'seek') { if (!st.rec) seek(snapT((e.clientX - drag.rect.left) / st.pps)); return; }
+    if (!drag.moved && Math.abs(e.clientX - drag.x0) < 5 && Math.abs(e.clientY - drag.y0) < 5) return;
+    if (!drag.moved) { pushUndo(); drag.moved = true; }
+    const dx = (e.clientX - drag.x0) / st.pps, c = drag.c, o = drag.orig;
+    if (drag.kind === 'move') {
+      c.start = snapT(o.start + dx);
+      const row = $$('#tl .tl-row[data-track]').find(r => { const b = r.getBoundingClientRect(); return e.clientY >= b.top && e.clientY < b.bottom; });
+      if (row) { drag.target = row.dataset.track; $$('#tl .tl-row').forEach(r => r.classList.toggle('droptarget', r === row && row.dataset.track !== drag.tr.id)); }
+    } else if (drag.kind === 'l') {
+      const ns = clamp(snapT(o.start + dx), o.start - o.offset, o.start + o.dur - 0.05), d = ns - o.start;
+      c.start = ns; c.offset = o.offset + d; c.dur = o.dur - d;
+    } else {
+      const src = eng.bank.get(c.srcId), srcDur = src ? src.data.length / src.sr : o.offset + o.dur;
+      const ne = clamp(snapT(o.start + o.dur + dx), o.start + 0.05, o.start - o.offset + srcDur);
+      c.dur = ne - o.start;
+    }
+    drag.el.style.left = c.start * st.pps + 'px'; drag.el.style.width = Math.max(4, c.dur * st.pps) + 'px';
+    if (drag.kind !== 'move' && !drag.raf) drag.raf = requestAnimationFrame(() => { if (drag) { drawClip(drag.tr, drag.c); drag.raf = 0; } });
+  });
+  const end = () => {
+    if (!drag) return;
+    const d = drag; drag = null;
+    if (d.kind === 'seek') return;
+    if (d.moved) {
+      if (d.kind === 'move' && d.target !== d.tr.id) {
+        const dest = P.tracks.find(t => t.id === d.target);
+        if (dest) { d.tr.clips = d.tr.clips.filter(x => x !== d.c); dest.clips.push(d.c); if (dest.shift) eng.whenReady(d.c.srcId, dest.shift); }
+      }
+      dirty(); renderTimeline(); renderClipBar();
+    }
+  };
+  tl.addEventListener('pointerup', end); tl.addEventListener('pointercancel', end);
+  tl.addEventListener('click', e => {
+    const b = e.target.closest('[data-ta]'); if (!b) return;
+    const row = b.closest('[data-track]'), tr = row && P.tracks.find(t => t.id === row.dataset.track);
+    const a = b.dataset.ta;
+    if (a === 'add') { pushUndo(); const t = addTrack(); if (!st.armed) st.armed = P.ui.armed = t.id; renderStudio(); return; }
+    if (!tr) return;
+    if (a === 'arm') { st.armed = P.ui.armed = st.armed === tr.id ? null : tr.id; dirty(); renderStudio(); }
+    else if (a === 'mute' || a === 'solo') { tr[a] = !tr[a]; b.classList.toggle('on', tr[a]); dirty(); if (st.playMode === 'studio') { stopAll(); studioPlay(); } }
+    else if (a === 'menu') trackMenu(tr);
+  });
+  tl.addEventListener('input', e => {
+    if (e.target.dataset.ta !== 'vol') return;
+    const tr = P.tracks.find(t => t.id === e.target.closest('[data-track]').dataset.track);
+    tr.vol = +e.target.value; eng.setTrackLive(tr.id, tr.vol); dirty();
+  });
+}
+function seek(t) {
+  st.playhead = Math.max(0, t);
+  if (st.playMode === 'studio') { stopAll(); studioPlay(); }
+  positionPlayhead(st.playhead);
+  $('#tTime').textContent = posLabel(st.playhead); $('#tSec').textContent = fmtSec(st.playhead);
+}
+async function exportMix(stems) {
+  if (!P.tracks.some(t => t.clips.length)) return toast('Noch keine Aufnahmen');
+  const end = projectEnd();
+  toast(stems ? 'Einzelspuren werden erstellt …' : 'Mix wird erstellt …', 8000);
+  try {
+    const name = (P.name || 'Mix').replace(/[\\/:*?"<>|]/g, '');
+    if (!stems) {
+      const buf = await eng.renderMix({ tracks: tracksForEngine(), to: end, reverb: P.mix.reverb, master: P.mix.master });
+      await saveFile(encodeWav([buf.getChannelData(0), buf.getChannelData(1)], buf.sampleRate), name + '.wav');
+    } else {
+      const files = [];
+      for (const t of P.tracks) {
+        if (!t.clips.length) continue;
+        const buf = await eng.renderMix({ tracks: [{ ...tracksForEngine().find(x => x.id === t.id), mute: false, solo: false, pan: 0 }], to: end, reverb: 0, master: 0.9, tail: 0.3 });
+        files.push({ name: `${t.name.replace(/[\\/:*?"<>|]/g, '')}.wav`, data: encodeWav([buf.getChannelData(0), buf.getChannelData(1)], buf.sampleRate) });
+      }
+      await saveFile(await S.makeZip(files), name + ' – Einzelspuren.zip');
+    }
+  } catch (e) { dialog({ title: 'Export fehlgeschlagen', html: `<p>${esc(e.message || e)}</p>` }); }
+}
+
+// ---------- Projekte ----------
+async function renderProjekte() {
+  let list = [];
+  try { list = st.idb ? await S.listProjects() : [P]; } catch (e) { list = [P]; }
+  $('#projList').innerHTML = list.map(p => `<div class="prj${p.id === P.id ? ' cur' : ''}" data-pid="${p.id}">
+    <div><b>${esc(p.name)}</b><small>${dateDE(p.updated || p.created)} · ${(p.tracks || []).length} Spuren · ${Object.keys(p.sources || {}).length} Aufnahmen</small></div>
+    <span>${p.id === P.id ? '<em>geöffnet</em>' : '<button class="btn sm" data-pj="open">Öffnen</button>'}<button class="btn sm" data-pj="export">Sichern</button><button class="btn sm ghost" data-pj="del" aria-label="Projekt löschen">×</button></span></div>`).join('');
+  $('#artHelp').hidden = !st.caps.inArtifact; $('#appHelp').hidden = st.caps.inArtifact;
+  const r = fRange(); $('#sLo').innerHTML = rangeOptions(r[0]); $('#sHi').innerHTML = rangeOptions(r[1]);
+  if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => { $('#storeInfo').textContent = `Belegt: ${(e.usage / 1048576).toFixed(0)} MB von ca. ${(e.quota / 1048576 / 1024).toFixed(1)} GB`; }).catch(() => {});
+}
+async function exportProject(p) {
+  const files = [{ name: 'project.json', data: JSON.stringify(p) }];
+  for (const id of Object.keys(p.sources || {})) {
+    let a = eng.bank.get(id);
+    if (!a) { try { a = await S.getAudio(id); } catch (e) { a = null; } }
+    if (a) files.push({ name: `audio/${id}.wav`, data: encodeWav([a.data], a.sr) });
+  }
+  await saveFile(await S.makeZip(files), `${(p.name || 'Projekt').replace(/[\\/:*?"<>|]/g, '')}.blaskapelle.zip`);
+}
+async function importProject(file) {
+  try {
+    const z = await S.readZip(await file.arrayBuffer());
+    if (!z['project.json']) throw new Error('Keine Projektdatei von Blaskapelle Studio');
+    const p = JSON.parse(new TextDecoder().decode(z['project.json']));
+    const map = {};
+    for (const id of Object.keys(p.sources || {})) {
+      const w = z[`audio/${id}.wav`]; if (!w) continue;
+      const a = S.parseWav(w); if (!a) continue;
+      const nid = S.uid('a'); map[id] = nid;
+      eng.addSource(nid, a.data, a.sr);
+      try { await S.putAudio(nid, a.data, a.sr); } catch (e) { /* ignore */ }
+    }
+    p.sources = Object.fromEntries(Object.entries(p.sources || {}).filter(([id]) => map[id]).map(([id, s]) => [map[id], s]));
+    p.tracks.forEach(t => { t.clips = t.clips.filter(c => map[c.srcId]).map(c => ({ ...c, srcId: map[c.srcId] })); });
+    p.id = S.uid('pr'); p.updated = Date.now();
+    await saveNow(p); await openProject(p);
+    toast('Projekt geladen'); location.hash = '#studio';
+  } catch (e) { dialog({ title: 'Projekt nicht lesbar', html: `<p>${esc(e.message || e)}</p>` }); }
+}
+
+// ---------- Hauptschleife ----------
+function loop() {
+  requestAnimationFrame(loop);
+  st.frame++;
+  if (eng.playing) {
+    const pos = eng.pos();
+    if (st.playMode === 'studio') {
+      if (pos >= 0) st.playhead = pos;
+      positionPlayhead(pos);
+      if (st.frame % 3 === 0) { $('#tTime').textContent = posLabel(pos); $('#tSec').textContent = fmtSec(pos); }
+      const tl = $('#tl');
+      if (tl && st.view === 'studio') {
+        const x = headW() + Math.max(0, pos) * st.pps;
+        if (x > tl.scrollLeft + tl.clientWidth - 40) tl.scrollLeft = x - headW() - 60;
+        if (st.rec) {
+          const rb = $('#recbox'), row = $(`#tl .tl-row[data-track="${st.rec.trackId}"]`);
+          if (rb && row) { rb.style.top = row.offsetTop + 'px'; rb.style.height = row.offsetHeight + 'px'; rb.style.left = headW() + st.rec.from * st.pps + 'px'; rb.style.width = Math.max(0, pos - st.rec.from) * st.pps + 'px'; }
+        }
+      }
+      if (st.staffs.rec) st.staffs.rec.setCursor(pos >= 0 ? pos / spt() : null, $('#recStaff'));
+      if (!st.rec && pos > st.playEnd) { stopAll(); seek(Math.min(st.playhead, projectEnd())); }
+    } else if (st.playMode) {
+      const tick = pos / spt();
+      const sf = st.playMode === 'mel' ? st.staffs.mel : st.playMode === 'pool' ? null : st.staffs.part;
+      if (sf) sf.setCursor(pos >= 0 ? tick : null, null);
+      if (pos > st.playEnd) stopAll();
+    }
+  }
+  if (st.view === 'studio' && eng.mic && st.frame % 2 === 0) {
+    const raw = eng.level(); st.lvl = Math.max(raw, (st.lvl || 0) * 0.86);
+    $('#lvl').style.width = Math.min(100, Math.sqrt(st.lvl) * 100) + '%';
+    if (raw > 0.97) st.clipT = st.frame;
+    $('#lvl').classList.toggle('over', st.frame - (st.clipT || -999) < 60);
+    if (st.frame % 6 === 0) {
+      const p = eng.pitch(), tu = $('#tuner');
+      if (p) {
+        const mm = 69 + 12 * Math.log2(p.freq / 440) + 2, n = Math.round(mm), cents = Math.round((mm - n) * 100);
+        tu.innerHTML = `<b>${esc(M.deName(M.spellMidi(n, P.score.keyFifths)))}</b> <span class="${Math.abs(cents) <= 8 ? 'ok' : ''}">${cents > 0 ? '+' : ''}${cents} ct</span>`;
+      } else if (st.frame % 30 === 0) tu.innerHTML = '<b>–</b> <span>Stimmgerät</span>';
+    }
+  }
+}
+
+// ---------- Verdrahtung ----------
+function bind() {
+  window.addEventListener('hashchange', route);
+  $('#aPreset').innerHTML = Object.entries(A.PRESETS).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join('');
+  $('#aStyle').innerHTML = Object.entries(A.STYLES).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+  const setTop = () => document.documentElement.style.setProperty('--toph', $('header.top').offsetHeight + 'px');
+  setTop(); window.addEventListener('resize', setTop);
+  $('#projName').addEventListener('change', e => { P.name = e.target.value.trim() || 'Unbenannt'; dirty(); });
+  // Noten
+  $('#nTitle').addEventListener('change', e => { P.score.title = e.target.value; dirty(); });
+  $('#nKey').addEventListener('change', e => changeKey(+e.target.value));
+  $('#nMode').addEventListener('change', e => { pushUndo(); P.score.mode = e.target.value; P.arr.chordOverrides = {}; fillKeySelect(); afterScoreEdit(); });
+  $('#nTime').addEventListener('change', e => { pushUndo(); const [a, b] = e.target.value.split('/').map(Number); P.score.num = a; P.score.den = b; if (P.score.pickup >= meter().barT) P.score.pickup = 0; P.arr.chordOverrides = {}; fillPickupSelect(); afterScoreEdit(); });
+  $('#nTempo').addEventListener('change', e => { P.score.tempo = clamp(+e.target.value || 100, 30, 260); e.target.value = P.score.tempo; dirty(); });
+  $('#nPickup').addEventListener('change', e => { pushUndo(); P.score.pickup = +e.target.value; P.arr.chordOverrides = {}; afterScoreEdit(); });
+  $('#nChords').addEventListener('change', drawMelody);
+  $('#nText').addEventListener('input', onTextInput);
+  $('#nText').addEventListener('focus', () => { textUndo = false; });
+  $('#editBar').addEventListener('click', e => { const b = e.target.closest('[data-ed]'); if (b) editNote(b.dataset.ed); });
+  $('#nPlay').addEventListener('click', () => playPreview('mel'));
+  for (const id of ['#ocrFile', '#ocrCam']) $(id).addEventListener('change', e => { addOcrFiles([...e.target.files]); e.target.value = ''; });
+  $('#ocrThumbs').addEventListener('click', e => { const b = e.target.closest('[data-ocrdel]'); if (b) { st.ocrImages.splice(+b.dataset.ocrdel, 1); renderOcr(); } });
+  $('#ocrRun').addEventListener('click', runOcr);
+  $('#xmlFile').addEventListener('change', e => { if (e.target.files[0]) importXmlFile(e.target.files[0]); e.target.value = ''; });
+  $('#nHelp').addEventListener('click', () => dialog({ title: 'Noten eintippen', wide: true, html: $('#helpText').innerHTML }));
+  // Stimmen
+  $('#aPreset').addEventListener('change', async e => {
+    const ok = await confirmDlg('Besetzung wechseln?', `Die Stimmenliste wird durch „${A.PRESETS[e.target.value].name}“ ersetzt. Vorhandene Studio-Spuren bleiben erhalten.`, 'Wechseln');
+    if (!ok) { e.target.value = P.arr.preset; return; }
+    pushUndo(); applyPreset(e.target.value); recalc(); renderStimmen(); dirty();
+  });
+  $('#aStyle').addEventListener('change', e => { pushUndo(); P.arr.style = e.target.value; recalc(); renderStimmen(); dirty(); });
+  $('#aRate').addEventListener('change', e => { pushUndo(); P.arr.chordRate = e.target.value; P.arr.chordOverrides = {}; recalc(); renderStimmen(); dirty(); });
+  const rangeChange = (lo, hi) => { if (hi - lo < 12) return toast('Bitte mindestens eine Oktave Umfang wählen'); S.settings.set('fRange', [lo, hi]); recalc(); renderView(st.view); };
+  $('#aLo').addEventListener('change', e => rangeChange(+e.target.value, fRange()[1]));
+  $('#aHi').addEventListener('change', e => rangeChange(fRange()[0], +e.target.value));
+  $('#sLo').addEventListener('change', e => rangeChange(+e.target.value, fRange()[1]));
+  $('#sHi').addEventListener('change', e => rangeChange(fRange()[0], +e.target.value));
+  $('#chordRow').addEventListener('change', e => { const s = e.target.dataset.seg; if (s == null) return; pushUndo(); P.arr.chordOverrides = { ...(P.arr.chordOverrides || {}), [s]: e.target.value }; recalc(); renderStimmen(); dirty(); });
+  $('#chordAuto').addEventListener('click', () => { pushUndo(); P.arr.chordOverrides = {}; recalc(); renderStimmen(); dirty(); });
+  $('#partList').addEventListener('change', e => {
+    const row = e.target.closest('[data-id]'), pt = P.arr.parts.find(p => p.id === row.dataset.id), k = e.target.dataset.k;
+    pushUndo();
+    if (k === 'on') pt.on = e.target.checked; else pt[k] = e.target.value;
+    recalc(); renderStimmen(); dirty();
+  });
+  $('#partList').addEventListener('click', e => {
+    const b = e.target.closest('[data-pact]'); if (!b) return;
+    const id = b.closest('[data-id]').dataset.id;
+    if (b.dataset.pact === 'view') { st.partView = id; renderPartView(); $('#partView').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+    else { pushUndo(); P.arr.parts = P.arr.parts.filter(p => p.id !== id); recalc(); renderStimmen(); dirty(); }
+  });
+  $('#partAdd').addEventListener('click', () => { pushUndo(); P.arr.parts.push({ id: S.uid('p'), inst: 'posaune', role: 'pad1', on: true }); recalc(); renderStimmen(); dirty(); });
+  $('#partChips').addEventListener('click', e => { const b = e.target.closest('[data-part]'); if (b) { st.partView = b.dataset.part; if (st.playMode === 'part') stopAll(); renderPartView(); } });
+  $('#partMode').addEventListener('click', e => { const b = e.target.closest('[data-mode]'); if (b) { st.partMode = b.dataset.mode; renderPartView(); } });
+  $('#aPlayBand').addEventListener('click', () => playPreview('band'));
+  $('#aPlayPart').addEventListener('click', () => playPreview('part'));
+  $('#aTracks').addEventListener('click', syncTracksFromParts);
+  $('#aXmlOrig').addEventListener('click', () => exportArrangement('orig'));
+  $('#aXmlFlg').addEventListener('click', () => exportArrangement('flg'));
+  // Studio
+  bindTimeline();
+  $('#inDev').addEventListener('change', async e => { S.settings.set('deviceId', e.target.value); if (eng.mic) { eng.closeMic(); await toggleMic(true); } renderMicState(); });
+  $('#micBtn').addEventListener('click', () => toggleMic());
+  $('#latBtn').addEventListener('click', editLatency);
+  if (navigator.mediaDevices && 'ondevicechange' in navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', refreshInputs);
+  const opt = (id, key, prop) => $(id).addEventListener('change', e => { st[prop] = e.target.checked; S.settings.set(key, st[prop]); if (prop === 'guideOn') renderRecNotes(); });
+  opt('#oMetro', 'metro', 'metro'); opt('#oCount', 'countIn', 'countIn'); opt('#oGuide', 'guide', 'guideOn'); opt('#oSnap', 'snap', 'snap');
+  $('#zoomIn').addEventListener('click', () => { st.pps = Math.min(400, st.pps * 1.5); renderTimeline(); });
+  $('#zoomOut').addEventListener('click', () => { st.pps = Math.max(8, st.pps / 1.5); renderTimeline(); });
+  $('#clipBar').addEventListener('click', e => { const b = e.target.closest('[data-cb]'); if (b && b.tagName === 'BUTTON') clipAction(b.dataset.cb); });
+  $('#cbGain').addEventListener('change', e => { const f = findClip(st.selClip); if (!f) return; pushUndo(); f.c.gain = +e.target.value; dirty(); drawClip(f.tr, f.c); });
+  $('#cbFade').addEventListener('change', e => { const f = findClip(st.selClip); if (!f) return; pushUndo(); f.c.fadeIn = f.c.fadeOut = +e.target.value; dirty(); });
+  $('#sTracks').addEventListener('click', syncTracksFromParts);
+  $('#sImport').addEventListener('change', e => { importAudio([...e.target.files]); e.target.value = ''; });
+  $('#sPool').addEventListener('click', poolDialog);
+  $('#sUndo').addEventListener('click', undo); $('#sRedo').addEventListener('click', redo);
+  $('#mixRev').addEventListener('input', e => { P.mix.reverb = +e.target.value; eng.setReverb(P.mix.reverb); dirty(); });
+  $('#mixMaster').addEventListener('input', e => { P.mix.master = +e.target.value; eng.setMaster(P.mix.master); dirty(); });
+  $('#sMix').addEventListener('click', () => exportMix(false));
+  $('#sStems').addEventListener('click', () => exportMix(true));
+  $('#tHome').addEventListener('click', () => seek(0));
+  $('#tPlay').addEventListener('click', studioPlay);
+  $('#tRec').addEventListener('click', startRecording);
+  // Projekte
+  $('#pNew').addEventListener('click', async () => {
+    const name = await dialog({ title: 'Neues Projekt', html: '<label class="fld">Name des Stücks<input id="npName" maxlength="60" placeholder="z. B. Böhmischer Traum"></label>', actions: [{ label: 'Abbrechen', value: null }, { label: 'Anlegen', primary: true, value: w => $('#npName', w).value.trim() || 'Neues Stück' }] });
+    if (!name) return;
+    const p = blankProject(name); await saveNow(p); await openProject(p); location.hash = '#noten';
+  });
+  $('#pDemo').addEventListener('click', async () => { const p = demoProject(); await saveNow(p); await openProject(p); location.hash = '#stimmen'; });
+  $('#pImport').addEventListener('change', e => { if (e.target.files[0]) importProject(e.target.files[0]); e.target.value = ''; });
+  $('#projList').addEventListener('click', async e => {
+    const b = e.target.closest('[data-pj]'); if (!b) return;
+    const id = b.closest('[data-pid]').dataset.pid;
+    const p = id === P.id ? P : await S.getProject(id);
+    if (!p) return;
+    if (b.dataset.pj === 'open') { await openProject(p); location.hash = '#noten'; }
+    else if (b.dataset.pj === 'export') exportProject(p);
+    else if (b.dataset.pj === 'del') {
+      if (!await confirmDlg('Projekt löschen?', `„${p.name}“ und alle Aufnahmen darin werden von diesem Gerät gelöscht.`, 'Löschen', true)) return;
+      for (const sid of Object.keys(p.sources || {})) { S.deleteAudio(sid).catch(() => {}); eng.removeSource(sid); }
+      await S.deleteProjectRow(id);
+      if (id === P.id) { const rest = await S.listProjects(); await openProject(rest[0] || demoProject()); if (!rest[0]) saveNow(); }
+      renderProjekte();
+    }
+  });
+  // Übergabe Claude ↔ Aufnahme-Studio
+  $('#claudeLink').href = CLAUDE_URL ? CLAUDE_URL + '#noten' : '#noten';
+  $('#hoOpen').href = APP_URL || '#';
+  $('#hoCopy').addEventListener('click', copyHandoff);
+  $('#pasteBtn').addEventListener('click', pasteDialog);
+  // App installieren (Chrome/Edge/Android)
+  let installEvt = null;
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; $('#installBtn').hidden = false; });
+  window.addEventListener('appinstalled', () => { $('#installBtn').hidden = true; toast('App installiert'); });
+  $('#installBtn').addEventListener('click', async () => {
+    if (!installEvt) return;
+    installEvt.prompt();
+    try { await installEvt.userChoice; } catch (e) { /* ignore */ }
+    installEvt = null; $('#installBtn').hidden = true;
+  });
+  $('#persistBtn').addEventListener('click', async () => {
+    if (navigator.storage && navigator.storage.persist) { const ok = await navigator.storage.persist(); toast(ok ? 'Speicher ist jetzt dauerhaft' : 'Browser hat dauerhaften Speicher abgelehnt'); }
+  });
+  // Tastatur
+  document.addEventListener('keydown', e => {
+    if (e.target.closest('input,textarea,select,[contenteditable]') || document.querySelector('.dlg-wrap')) return;
+    const k = e.key;
+    if ((e.ctrlKey || e.metaKey) && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
+    if (st.view === 'studio') {
+      if (k === ' ') { e.preventDefault(); st.rec ? stopAll() : studioPlay(); }
+      else if (k === 'r' || k === 'R') startRecording();
+      else if ((k === 'Delete' || k === 'Backspace') && st.selClip) clipAction('del');
+      else if (k === 'Home') seek(0);
+    } else if (st.view === 'noten') {
+      const map = { ArrowLeft: 'prev', ArrowRight: 'next', ArrowUp: 'up', ArrowDown: 'down', Delete: 'del', Backspace: 'del', '.': 'dot', '+': 'add' };
+      if (map[k]) { e.preventDefault(); editNote(map[k]); }
+      else if (k === ' ') { e.preventDefault(); playPreview('mel'); }
+    }
+  });
+  let rw = window.innerWidth;
+  window.addEventListener('resize', () => { if (Math.abs(window.innerWidth - rw) < 30) return; rw = window.innerWidth; clearTimeout(bind.rt); bind.rt = setTimeout(() => renderView(st.view), 200); });
+}
+
+function initCaps() {
+  const tryIt = () => {
+    if (st.caps.inArtifact || !window.claude || typeof window.claude.use !== 'function') return false;
+    st.caps.inArtifact = true;
+    document.body.classList.add('in-claude');
+    window.claude.use('sample').then(s => { st.caps.sample = s; }).catch(() => {}).finally(() => { st.caps.sampleChecked = true; if (st.view === 'noten') renderOcr(); });
+    window.claude.use('downloads').then(d => { st.caps.downloads = d; }).catch(() => {});
+    $('#handoff').hidden = !APP_URL;
+    if (P) { renderView(st.view); updateHandoff(); }
+    return true;
+  };
+  if (!tryIt()) for (const ms of [0, 300, 1500, 4000]) setTimeout(tryIt, ms);
+}
+
+async function boot() {
+  initCaps();
+  bind();
+  let projects = [];
+  try { projects = await S.listProjects(); } catch (e) { st.idb = false; }
+  const incoming = /^#stueck=/.test(location.hash);
+  const last = S.settings.get('lastProject', null);
+  let p = projects.find(x => x.id === last) || projects[0];
+  if (!p && !incoming) { p = demoProject(); await saveNow(p); }
+  await openProject(p || blankProject('Neues Stück'));
+  route();
+  requestAnimationFrame(loop);
+  if (!st.caps.inArtifact && 'serviceWorker' in navigator && /^https?:$/.test(location.protocol)) navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+boot();

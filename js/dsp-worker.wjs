@@ -1,0 +1,95 @@
+// Web Worker: Tonhöhe verschieben ohne Tempoänderung (Resampling + WSOLA)
+function lowpass(x, fc) {
+  // gefensterter Sinc-Tiefpass, fc als Anteil der Abtastrate (0..0.5)
+  const taps = 63, h = new Float32Array(taps), M = (taps - 1) / 2;
+  let sum = 0;
+  for (let i = 0; i < taps; i++) {
+    const n = i - M;
+    const sinc = n === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * n) / (Math.PI * n);
+    const w = 0.42 - 0.5 * Math.cos(2 * Math.PI * i / (taps - 1)) + 0.08 * Math.cos(4 * Math.PI * i / (taps - 1));
+    h[i] = sinc * w; sum += h[i];
+  }
+  for (let i = 0; i < taps; i++) h[i] /= sum;
+  const y = new Float32Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    let acc = 0;
+    const lo = Math.max(0, i - M), hi = Math.min(x.length - 1, i + M);
+    for (let j = lo; j <= hi; j++) acc += x[j] * h[j - i + M];
+    y[i] = acc;
+  }
+  return y;
+}
+
+function pitchShift(x, sr, semis, progress) {
+  if (!semis) return x;
+  const p = Math.pow(2, semis / 12);
+  const N = x.length;
+  if (p > 1) x = lowpass(x, 0.46 / p);
+  const Ly = Math.floor((N - 1) / p) - 2;
+  // virtuelles, neu abgetastetes Signal y(j) = x(j*p) (kubisch interpoliert)
+  const ys = j => {
+    const t = j * p, i = Math.floor(t), f = t - i;
+    const a = x[i - 1] || 0, b = x[i] || 0, c = x[i + 1] || 0, d = x[i + 2] || 0;
+    return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)));
+  };
+  const W = Math.round(sr * 0.05) & ~1, Hs = W / 2, Ha = Hs / p;
+  const tol = Math.round(sr * (p < 0.6 ? 0.03 : 0.015));
+  const D = 8;
+  const win = new Float32Array(W);
+  for (let i = 0; i < W; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / W);
+  // dezimierte Fassung für Grobsuche
+  const Ld = Math.floor(Ly / D);
+  const yd = new Float32Array(Ld);
+  for (let j = 0; j < Ld; j++) yd[j] = ys(j * D);
+  const out = new Float32Array(N + W), norm = new Float32Array(N + W);
+  const seg = new Float32Array(W);
+  const nat = new Float32Array(Hs);
+  let prev = 0;
+  const maxPos = Math.max(0, Ly - W - 1);
+  const frames = Math.ceil(N / Hs);
+  for (let k = 0; k < frames; k++) {
+    const outPos = k * Hs;
+    let pos = Math.min(maxPos, Math.round(k * Ha));
+    if (k > 0) {
+      const natural = Math.min(maxPos, prev + Hs);
+      // Grobsuche
+      const L = Math.floor(Hs / D);
+      const nd = Math.floor(natural / D);
+      let best = pos, bv = -Infinity;
+      const c0 = Math.max(0, Math.floor((pos - tol) / D)), c1 = Math.min(Math.floor(maxPos / D), Math.floor((pos + tol) / D));
+      for (let c = c0; c <= c1; c++) {
+        let dot = 0, en = 1e-9;
+        for (let i = 0; i < L; i++) { const v = yd[c + i] || 0; dot += v * (yd[nd + i] || 0); en += v * v; }
+        const sc = dot / Math.sqrt(en);
+        if (sc > bv) { bv = sc; best = c * D; }
+      }
+      // Feinsuche
+      for (let i = 0; i < Hs; i++) nat[i] = ys(natural + i);
+      let fb = best; bv = -Infinity;
+      for (let c = Math.max(0, best - D); c <= Math.min(maxPos, best + D); c++) {
+        let dot = 0, en = 1e-9;
+        for (let i = 0; i < Hs; i += 2) { const v = ys(c + i); dot += v * nat[i]; en += v * v; }
+        const sc = dot / Math.sqrt(en);
+        if (sc > bv) { bv = sc; fb = c; }
+      }
+      pos = fb;
+    }
+    for (let i = 0; i < W; i++) seg[i] = ys(pos + i);
+    for (let i = 0; i < W && outPos + i < out.length; i++) { out[outPos + i] += seg[i] * win[i]; norm[outPos + i] += win[i]; }
+    prev = pos;
+    if (progress && k % 200 === 0) progress(k / frames);
+  }
+  const y = new Float32Array(N);
+  for (let i = 0; i < N; i++) y[i] = norm[i] > 0.05 ? out[i] / norm[i] : out[i];
+  return y;
+}
+
+self.onmessage = e => {
+  const { id, data, sr, semis } = e.data;
+  try {
+    const y = pitchShift(data, sr, semis, f => self.postMessage({ id, progress: f }));
+    self.postMessage({ id, data: y }, [y.buffer]);
+  } catch (err) {
+    self.postMessage({ id, error: String(err) });
+  }
+};

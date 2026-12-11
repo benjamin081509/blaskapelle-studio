@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Blaskapelle Studio</title>
+<meta name="claude:search" content="Blaskapelle Studio: Flügelhorn-Noten fotografieren, Stimmen für Blaskapelle (Klarinette, Tenorhorn, Bariton, Trompete, Posaune, Tuba) erzeugen, alle Stimmen mit dem Flügelhorn aufnehmen und als Mehrspur-Mix zusammenfügen">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f3d2b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Blaskapelle">
+<!--MANIFEST-->
+<style>/*CSS*/</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12.5-7.5z" fill="currentColor"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7" fill="currentColor"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M6 5v14M19 5L9 12l10 7z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-notes" viewBox="0 0 24 24"><path d="M9 18V6l10-2v12" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="6.5" cy="18" r="2.6" fill="currentColor"/><circle cx="16.5" cy="16" r="2.6" fill="currentColor"/></symbol>
+  <symbol id="i-parts" viewBox="0 0 24 24"><path d="M3 6h18M3 10h18M3 14h18M3 18h18" stroke="currentColor" stroke-width="1.6"/><circle cx="8" cy="14" r="2.2" fill="currentColor"/><circle cx="14" cy="10" r="2.2" fill="currentColor"/><circle cx="18" cy="18" r="2.2" fill="currentColor"/></symbol>
+  <symbol id="i-studio" viewBox="0 0 24 24"><rect x="9" y="2.5" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.6-2.5h6.8L17 8h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13.2" r="3.4" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="1.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 17l5-5 3.5 3.5L16 13l3.5 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 7L4 11.5 9 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 11.5H14a5.5 5.5 0 0 1 0 11h-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" transform="translate(0 -3)"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><g transform="matrix(-1 0 0 1 24 0)"><path d="M9 7L4 11.5 9 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 11.5H14a5.5 5.5 0 0 1 0 11h-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" transform="translate(0 -3)"/></g></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V5M7 9.5l5-5 5 5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M5 20c0-9 2.5-13 7-13s7 4 7 13z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 7V3.5" stroke="currentColor" stroke-width="2"/></symbol>
+</svg>
+
+<header class="top">
+  <div class="brand"><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M4 20h9l9-9h3.5c1.5 0 2.5 1 2.5 2.5v9c0 1.5-1 2.5-2.5 2.5H22l-9-5H4z" fill="currentColor"/><circle cx="9" cy="13" r="2" fill="currentColor"/><circle cx="14" cy="13" r="2" fill="currentColor"/><circle cx="19" cy="13" r="2" fill="currentColor"/></svg><span>Blaskapelle&nbsp;Studio</span></div>
+  <div class="proj"><input id="projName" aria-label="Projektname" maxlength="60" spellcheck="false"><small id="saveState"></small></div>
+  <nav class="tabs" aria-label="Bereiche">
+    <a href="#noten" data-nav="noten"><svg><use href="#i-notes"/></svg><span>Noten</span></a>
+    <a href="#stimmen" data-nav="stimmen"><svg><use href="#i-parts"/></svg><span>Stimmen</span></a>
+    <a href="#studio" data-nav="studio"><svg><use href="#i-studio"/></svg><span>Studio</span></a>
+    <a href="#projekte" data-nav="projekte"><svg><use href="#i-folder"/></svg><span>Projekte</span></a>
+  </nav>
+</header>
+
+<main>
+<div class="handoff" id="handoff" hidden>
+  <div class="ho-text"><b>Zum Aufnehmen</b><span class="small">Claude erlaubt hier kein Mikrofon. Öffne dein Stück im Aufnahme-Studio – Noten und Stimmen werden automatisch mitgenommen.</span></div>
+  <div class="row wrap"><a class="btn primary" id="hoOpen" href="#" target="_blank" rel="noopener"><svg><use href="#i-studio"/></svg>Im Aufnahme-Studio öffnen</a><button class="btn" id="hoCopy" type="button">Link kopieren</button></div>
+</div>
+<!-- ================= NOTEN ================= -->
+<section class="view" id="v-noten">
+  <div class="grid2">
+    <div class="card">
+      <h2>Noten fotografieren</h2>
+      <div id="ocrClaude" hidden>
+        <p class="muted small">Fotografiere deine Flügelhorn-1-Stimme (gerade, gut beleuchtet, ganze Seite). Mehrere Seiten gehen auch.</p>
+        <div class="row wrap">
+          <label class="btn primary"><svg><use href="#i-camera"/></svg>Foto aufnehmen<input id="ocrCam" type="file" accept="image/*" capture="environment" hidden></label>
+          <label class="btn"><svg><use href="#i-image"/></svg>Bild wählen<input id="ocrFile" type="file" accept="image/*" multiple hidden></label>
+        </div>
+        <div class="thumbs" id="ocrThumbs"></div>
+        <button class="btn primary wide" id="ocrRun" hidden>Noten erkennen</button>
+        <p class="status" id="ocrStatus" hidden></p>
+        <p class="muted small" id="ocrHint"></p>
+      </div>
+      <div id="ocrLink">
+        <p class="small">Die Notenerkennung macht Claude – ganz ohne eigenen Schlüssel:</p>
+        <ol class="steps small">
+          <li>„Noten in Claude erkennen“ tippen und dort deine Stimme fotografieren.</li>
+          <li>Die erkannten Noten kurz prüfen.</li>
+          <li>Dort „Im Aufnahme-Studio öffnen“ tippen – das Stück erscheint hier mit allen Stimmen.</li>
+        </ol>
+        <div class="row wrap">
+          <a class="btn primary" id="claudeLink" href="#" target="_blank" rel="noopener"><svg><use href="#i-camera"/></svg>Noten in Claude erkennen</a>
+          <button class="btn" id="pasteBtn" type="button">Link aus Claude einfügen</button>
+        </div>
+      </div>
+      <p class="small">Oder: <label class="link">MusicXML / .mxl öffnen<input id="xmlFile" type="file" accept=".xml,.musicxml,.mxl,application/xml,text/xml" hidden></label></p>
+    </div>
+    <div class="card">
+      <h2>Stück</h2>
+      <div class="form">
+        <label class="fld span2">Titel<input id="nTitle" maxlength="80"></label>
+        <label class="fld">Tonart (für Flügelhorn notiert)<select id="nKey"></select></label>
+        <label class="fld">Tongeschlecht<select id="nMode"><option value="major">Dur</option><option value="minor">Moll</option></select></label>
+        <label class="fld">Taktart<select id="nTime"><option>2/4</option><option>3/4</option><option>4/4</option><option>2/2</option><option>6/8</option><option>3/8</option><option>12/8</option></select></label>
+        <label class="fld">Tempo (Schläge/Min.)<input id="nTempo" type="number" inputmode="numeric" min="30" max="260"></label>
+        <label class="fld span2">Auftakt<select id="nPickup"></select></label>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="cardhead">
+      <h2>Flügelhorn 1 <span class="muted">– Hauptstimme</span></h2>
+      <div class="row wrap">
+        <label class="chk"><input type="checkbox" id="nChords" checked> Akkorde</label>
+        <label class="chk"><input type="checkbox" id="nClick"> Klick</label>
+        <button class="btn" id="nPlay" data-label="Anhören"><svg><use href="#i-play"/></svg><span>Anhören</span></button>
+      </div>
+    </div>
+    <p class="muted small" id="melInfo"></p>
+    <div class="paper" id="melStaff"></div>
+    <div class="editbar nosel" id="editBar" role="toolbar" aria-label="Note bearbeiten">
+      <div class="selinfo" id="selInfo"></div>
+      <div class="edgroup">
+        <button data-ed="prev" aria-label="Vorige Note">◀</button><button data-ed="next" aria-label="Nächste Note">▶</button>
+        <button data-ed="up" aria-label="Höher">▲</button><button data-ed="down" aria-label="Tiefer">▼</button>
+        <button data-ed="sharp" aria-label="Kreuz">♯</button><button data-ed="flat" aria-label="Be">♭</button><button data-ed="natural" aria-label="Auflöser">♮</button>
+        <button data-ed="octup" aria-label="Oktave höher">8va</button><button data-ed="octdown" aria-label="Oktave tiefer">8vb</button>
+      </div>
+      <div class="edgroup">
+        <button data-ed="d1" aria-label="Ganze">1</button><button data-ed="d2" aria-label="Halbe">½</button><button data-ed="d4" aria-label="Viertel">¼</button><button data-ed="d8" aria-label="Achtel">⅛</button><button data-ed="d16" aria-label="Sechzehntel">1/16</button>
+        <button data-ed="dot" aria-label="Punktiert">•</button><button data-ed="trip" aria-label="Triole">3</button>
+        <button data-ed="rest" aria-label="Pause">Pause</button><button data-ed="tie" aria-label="Haltebogen">⌒</button>
+      </div>
+      <div class="edgroup">
+        <button data-ed="ins" aria-label="Note dahinter einfügen">+ Note</button><button data-ed="add" aria-label="Note am Ende anfügen">+ Ende</button><button data-ed="del" class="danger" aria-label="Note löschen">Löschen</button>
+      </div>
+    </div>
+    <details class="textedit">
+      <summary>Noten als Text bearbeiten</summary>
+      <p class="small muted">Schnell eintippen oder korrigieren – deutsche Notennamen. <button class="link" id="nHelp" type="button">Wie geht das?</button></p>
+      <textarea id="nText" rows="7" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Noten als Text"></textarea>
+      <p class="warn small" id="nTextErr" hidden></p>
+    </details>
+  </div>
+</section>
+
+<!-- ================= STIMMEN ================= -->
+<section class="view" id="v-stimmen" hidden>
+  <div class="card">
+    <h2>Arrangement</h2>
+    <div class="form f4">
+      <label class="fld">Besetzung<select id="aPreset"></select></label>
+      <label class="fld">Stil<select id="aStyle"></select></label>
+      <label class="fld">Akkordwechsel<select id="aRate"><option value="auto">automatisch</option><option value="bar">1 pro Takt</option><option value="half">2 pro Takt</option><option value="beat">jeder Schlag</option></select></label>
+      <div class="fld">Mein Flügelhorn-Umfang (notiert)<div class="row"><select id="aLo" aria-label="Tiefster Ton"></select><span>bis</span><select id="aHi" aria-label="Höchster Ton"></select></div></div>
+    </div>
+    <div class="row wrap">
+      <button class="btn" id="aPlayBand" data-label="Ganze Kapelle anhören"><svg><use href="#i-play"/></svg><span>Ganze Kapelle anhören</span></button>
+      <button class="btn primary" id="aTracks"><svg><use href="#i-studio"/></svg>Spuren im Studio anlegen</button>
+      <button class="btn" id="aXmlOrig"><svg><use href="#i-down"/></svg>MusicXML (Originalstimmen)</button>
+      <button class="btn" id="aXmlFlg"><svg><use href="#i-down"/></svg>MusicXML (alles für Flügelhorn)</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="cardhead"><h2>Akkorde</h2><button class="btn sm" id="chordAuto">Alle automatisch</button></div>
+    <p class="muted small">Akkorde wie auf dem Flügelhorn-Blatt (C bedeutet klingend B-Dur). Ändere einen Akkord, wenn er nicht passt – alle Stimmen folgen.</p>
+    <div class="chordrow" id="chordRow"></div>
+  </div>
+
+  <div class="card">
+    <div class="cardhead"><h2>Stimmen</h2><button class="btn sm" id="partAdd"><svg><use href="#i-plus"/></svg>Stimme</button></div>
+    <div id="partList" class="partlist"></div>
+  </div>
+
+  <div class="card" id="partView">
+    <div class="cardhead">
+      <h2>Noten ansehen</h2>
+      <div class="row wrap">
+        <div class="seg" id="partMode" role="group" aria-label="Notation"><button data-mode="flg">Für Flügelhorn</button><button data-mode="orig">Original</button></div>
+        <button class="btn" id="aPlayPart" data-label="Anhören"><svg><use href="#i-play"/></svg><span>Anhören</span></button>
+      </div>
+    </div>
+    <div class="chips" id="partChips"></div>
+    <p class="small" id="partInfo"></p>
+    <div class="paper" id="partStaff"></div>
+  </div>
+</section>
+
+<!-- ================= STUDIO ================= -->
+<section class="view" id="v-studio" hidden>
+  <div class="studio-top">
+    <div class="card inputcard">
+      <div class="row wrap">
+        <label class="fld grow">Eingang<select id="inDev"></select></label>
+        <button class="btn" id="micBtn">Mikrofon an</button>
+      </div>
+      <div class="meter" aria-hidden="true"><div id="lvl"></div></div>
+      <div class="row wrap between small">
+        <span id="micInfo" class="muted"></span>
+        <span class="tuner" id="tuner"><b>–</b> <span>Stimmgerät</span></span>
+        <button class="btn sm" id="latBtn">Latenz <b id="latVal"></b></button>
+      </div>
+      <div class="row wrap opts">
+        <label class="chk"><input type="checkbox" id="oMetro"> Metronom</label>
+        <label class="chk"><input type="checkbox" id="oCount"> Vorzähler</label>
+        <label class="chk"><input type="checkbox" id="oGuide"> Leitstimme</label>
+        <label class="chk"><input type="checkbox" id="oSnap"> Raster</label>
+        <span class="muted small" id="tempoInfo"></span>
+      </div>
+    </div>
+    <div class="card recnotes">
+      <p class="small" id="recNotesCap"></p>
+      <div class="paper scroll" id="recStaff"></div>
+    </div>
+  </div>
+
+  <div class="transport" role="toolbar" aria-label="Transport">
+    <button class="tbtn" id="tHome" aria-label="Zum Anfang"><svg><use href="#i-home"/></svg></button>
+    <button class="tbtn play" id="tPlay" aria-label="Abspielen"><svg><use href="#i-play"/></svg></button>
+    <button class="tbtn rec" id="tRec" aria-label="Aufnehmen"><svg><use href="#i-rec"/></svg></button>
+    <div class="tpos"><b id="tTime">1 | 1</b><small id="tSec">0:00.0</small></div>
+    <div class="tinfo small" id="tInfo"></div>
+    <div class="tright">
+      <button class="tbtn sm" id="sUndo" aria-label="Rückgängig"><svg><use href="#i-undo"/></svg></button>
+      <button class="tbtn sm" id="sRedo" aria-label="Wiederholen"><svg><use href="#i-redo"/></svg></button>
+      <button class="tbtn sm" id="zoomOut" aria-label="Verkleinern"><svg><use href="#i-minus"/></svg></button>
+      <button class="tbtn sm" id="zoomIn" aria-label="Vergrößern"><svg><use href="#i-plus"/></svg></button>
+    </div>
+  </div>
+
+  <div class="tl" id="tl"></div>
+
+  <div class="clipbar" id="clipBar" hidden>
+    <span class="small" id="cbName"></span>
+    <div class="row wrap">
+      <button class="btn sm" data-cb="split">Teilen</button>
+      <button class="btn sm" data-cb="dup">Duplizieren</button>
+      <button class="btn sm" data-cb="copyTo">Kopieren nach …</button>
+      <button class="btn sm" data-cb="nudgeL" aria-label="10 ms früher">−10 ms</button>
+      <button class="btn sm" data-cb="nudgeR" aria-label="10 ms später">+10 ms</button>
+      <label class="chk small">Lautst. <input type="range" id="cbGain" min="0" max="2" step="0.05"></label>
+      <label class="chk small">Blende <select id="cbFade"><option value="0.01">kurz</option><option value="0.05">50 ms</option><option value="0.2">200 ms</option><option value="0.6">weich</option></select></label>
+      <button class="btn sm danger" data-cb="del">Löschen</button>
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Spuren &amp; Aufnahmen</h2>
+      <div class="row wrap">
+        <button class="btn" id="sTracks">Spuren aus Stimmen anlegen</button>
+        <button class="btn" id="sPool">Aufnahmen-Pool</button>
+        <label class="btn"><svg><use href="#i-up"/></svg>Audio importieren<input id="sImport" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.webm" multiple hidden></label>
+      </div>
+      <p class="muted small">Tipp: Ausschnitt antippen → verschieben, an den Rändern kürzen, mit „Teilen“ an der Abspielposition schneiden. Ziehen auf eine andere Spur verschiebt ihn dorthin.</p>
+    </div>
+    <div class="card">
+      <h2>Mix</h2>
+      <label class="fld">Hall (Konzertsaal)<input type="range" id="mixRev" min="0" max="0.8" step="0.01"></label>
+      <label class="fld">Gesamtlautstärke<input type="range" id="mixMaster" min="0" max="1.5" step="0.01"></label>
+      <div class="row wrap">
+        <button class="btn primary" id="sMix"><svg><use href="#i-down"/></svg>Mix als WAV</button>
+        <button class="btn" id="sStems"><svg><use href="#i-down"/></svg>Einzelspuren (ZIP)</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= PROJEKTE ================= -->
+<section class="view" id="v-projekte" hidden>
+  <div class="card">
+    <div class="cardhead"><h2>Projekte auf diesem Gerät</h2>
+      <div class="row wrap">
+        <button class="btn primary" id="pNew"><svg><use href="#i-plus"/></svg>Neues Projekt</button>
+        <button class="btn" id="pDemo">Beispiel laden</button>
+        <label class="btn"><svg><use href="#i-up"/></svg>Projekt öffnen<input id="pImport" type="file" accept=".zip,application/zip" hidden></label>
+      </div>
+    </div>
+    <div id="projList" class="projlist"></div>
+    <p class="muted small">„Sichern“ speichert das Projekt mit allen Aufnahmen als Datei. So kannst du es zwischen Handy und PC austauschen.</p>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Einstellungen</h2>
+      <div class="fld">Mein Flügelhorn-Umfang (notiert)<div class="row"><select id="sLo" aria-label="Tiefster Ton"></select><span>bis</span><select id="sHi" aria-label="Höchster Ton"></select></div></div>
+      <p class="muted small">Die Stimmen werden so oktaviert, dass sie in diesem Bereich liegen. Die Aufnahme wird danach automatisch in die echte Lage des Instruments verschoben.</p>
+      <div class="row wrap"><button class="btn sm" id="persistBtn">Speicher dauerhaft machen</button><span class="muted small" id="storeInfo"></span></div>
+    </div>
+    <div class="card help">
+      <h2>So geht's</h2>
+      <ol>
+        <li><b>Noten:</b> Flügelhorn-1-Stimme fotografieren, erkennen lassen und kontrollieren.</li>
+        <li><b>Stimmen:</b> Besetzung wählen – die App schreibt 2. Stimme, Gegenstimmen, Nachschlag, Bass usw. Jede Stimme gibt es „für Flügelhorn“ notiert.</li>
+        <li><b>Studio:</b> Spur mit ● wählen, Aufnahme starten und die angezeigte Stimme spielen. Tenorhorn-, Posaunen- und Tubaspuren werden automatisch tiefer gesetzt, Klarinetten höher.</li>
+        <li><b>Zusammenfügen:</b> beste Aufnahmen auswählen, schneiden, verschieben, kopieren – dann als WAV speichern.</li>
+      </ol>
+      <h3>DJI Mic Mini</h3>
+      <ul>
+        <li><b>Beste Qualität:</b> Empfänger per USB-C ans Handy/PC stecken und hier unter „Eingang“ wählen.</li>
+        <li><b>Bluetooth:</b> erst in den Bluetooth-Einstellungen koppeln. Bluetooth-Mikrofone laufen meist im Headset-Modus (Mono, geringere Tonqualität, mehr Verzögerung).</li>
+        <li>Nach jedem Gerätewechsel <b>Latenz messen</b> – dann passen die Spuren genau übereinander.</li>
+        <li><b>Kopfhörer benutzen</b> (am besten mit Kabel), sonst nimmt das Mikrofon die anderen Spuren mit auf.</li>
+      </ul>
+      <h3 id="install">Als App aufs Handy</h3>
+      <div id="artHelp" hidden class="small"><p>Aufgenommen wird im <b>Aufnahme-Studio</b> – das ist diese App als eigene Webseite. Öffne es über den Knopf oben und lege es dort auf den Startbildschirm.</p></div>
+      <div id="appHelp" class="small">
+        <p><button class="btn primary sm" id="installBtn" type="button" hidden>App installieren</button></p>
+        <p><b>Android / PC (Chrome, Edge):</b> Menü ⋮ → „App installieren“ bzw. „Zum Startbildschirm hinzufügen“.</p>
+        <p><b>iPhone / iPad (Safari):</b> Teilen-Symbol → „Zum Home-Bildschirm“.</p>
+        <p class="muted">Projekte und Aufnahmen bleiben auf dem Gerät gespeichert. Zum Wechseln zwischen Handy und PC: Projekt „Sichern“ und auf dem anderen Gerät „Projekt öffnen“.</p>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
+
+<nav class="bottomnav" aria-label="Bereiche">
+  <a href="#noten" data-nav="noten"><svg><use href="#i-notes"/></svg><span>Noten</span></a>
+  <a href="#stimmen" data-nav="stimmen"><svg><use href="#i-parts"/></svg><span>Stimmen</span></a>
+  <a href="#studio" data-nav="studio"><svg><use href="#i-studio"/></svg><span>Studio</span></a>
+  <a href="#projekte" data-nav="projekte"><svg><use href="#i-folder"/></svg><span>Projekte</span></a>
+</nav>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<div id="helpText" hidden>
+  <p>Jede Note ist <b>Name + Oktave + Dauer</b>, getrennt durch Leerzeichen. Notiert wird wie auf deinem Flügelhorn-Blatt.</p>
+  <table class="htab">
+    <tr><th>Namen</th><td><code>c d e f g a h</code> · erniedrigt <code>b es as des ges</code> · erhöht <code>cis dis fis gis ais</code></td></tr>
+    <tr><th>Oktave</th><td><code>c'</code> = c mit Hilfslinie unter dem System, <code>c''</code> = c im 3. Zwischenraum, <code>c'''</code> = hohes c (2 Hilfslinien). Ohne Strich = eine Oktave tiefer als <code>c'</code>.</td></tr>
+    <tr><th>Dauer</th><td><code>1</code> Ganze, <code>2</code> Halbe, <code>4</code> Viertel, <code>8</code> Achtel, <code>16</code> Sechzehntel · Punkt: <code>4.</code> · Triole: <code>8t</code></td></tr>
+    <tr><th>Pause</th><td><code>r4</code>, <code>r8</code> … ganzer Takt: passende Dauer, z.&nbsp;B. <code>r2</code> im 2/4-Takt</td></tr>
+    <tr><th>Bogen</th><td><code>g'2~ g'8</code> = gebunden</td></tr>
+    <tr><th>Takt</th><td><code>|</code> optional als Taktstrich (wird geprüft) · <code>%</code> Kommentar</td></tr>
+  </table>
+  <p>Beispiel: <code>g'8 a'8 | h'4 c''8. d''16 | e''2~ e''8 r8 |</code></p>
+  <p class="muted">Wiederholungen bitte ausschreiben. Die Tonart stellst du oben unter „Stück“ ein. Schreibe jeden Ton so, wie er gespielt wird – in G-Dur also <code>fis</code>, nicht <code>f</code>. Die Vorzeichen im Notenbild setzt die App selbst.</p>
+</div>
+
+<script>/*VEXFLOW*/</script>
+<script>/*APP*/</script>
+</body>
+</html>
