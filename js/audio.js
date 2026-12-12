@@ -1,6 +1,7 @@
 // Audio-Engine: Aufnahme, Wiedergabe, Metronom, Leitstimme, Mixdown
 import DSP_SRC from './dsp-worker.wjs';
 import REC_SRC from './recorder-worklet.wjs';
+import { enhanceCore } from './enhance.js';
 
 const blobURL = src => URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
 
@@ -11,7 +12,7 @@ function toneChain(ctx, tone) {
   const chain = {
     warm: () => [f('lowshelf', 220, 2), f('highshelf', 4000, -4)],
     dunkel: () => [f('lowpass', 2300, 0, 0.6)],
-    hell: () => [f('highshelf', 3000, 3), f('lowshelf', 160, -2)],
+    hell: () => [f('highshelf', 3500, 2), f('lowshelf', 160, -1.5)],
     schlank: () => [f('highpass', 200, 0, 0.6), f('peaking', 1600, 2, 1), f('highshelf', 6000, -3)],
     tuba: () => [f('lowpass', 1100, 0, 0.6), f('lowshelf', 120, 3)],
   }[tone];
@@ -35,6 +36,17 @@ function makeIR(sr, seconds = 2.3) {
   }
   return buf;
 }
+
+// Kennlinie der letzten Sicherung (Eingang vorher halbiert, also Bereich ±2): linear bis 0,8,
+// darüber weich (tanh) bis höchstens 0,98 – nie hartes Übersteuern im Lautsprecher oder in der WAV.
+const SOFT_CURVE = (() => {
+  const n = 4097, c = new Float32Array(n), a = 0.8, m = 0.98;
+  for (let i = 0; i < n; i++) {
+    const v = (i / (n - 1) * 2 - 1) * 2, u = Math.abs(v);
+    c[i] = Math.sign(v) * (u <= a ? u : a + (m - a) * Math.tanh((u - a) / (m - a)));
+  }
+  return c;
+})();
 
 const TIMBRE = {
   brass: { wave: 'sawtooth', cut: 4, q: 0.8, a: 0.035, r: 0.09, gain: 0.16 },
@@ -147,14 +159,31 @@ export class Engine {
     return 1.4;
   }
   get sr() { return this.ctx ? this.ctx.sampleRate : 48000; }
+  // Summe: Gesamtlautstärke → automatische Reserve (viele Spuren = etwas leiser, damit es
+  // nicht dröhnt) → Begrenzer nur gegen Spitzen (kein Zusammenquetschen) → Ausgleich seiner
+  // eingebauten Aufholverstärkung (Chrome/Firefox heben sonst um ≈ 1,7 dB an) – so bleibt
+  // selbst ein zu heißes Signal unter −1,5 dBFS.
   buildGraph(ctx, dest) {
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = -6; comp.knee.value = 6; comp.ratio.value = 8; comp.attack.value = 0.004; comp.release.value = 0.2;
+    const lim = ctx.createDynamicsCompressor();
+    lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.002; lim.release.value = 0.15;
+    const trim = ctx.createGain(); trim.gain.value = 0.89;
+    const auto = ctx.createGain();
     const mixIn = ctx.createGain(); mixIn.gain.value = 0.9;
     const revIn = ctx.createGain(); const conv = ctx.createConvolver(); conv.buffer = makeIR(ctx.sampleRate);
     const revOut = ctx.createGain(); revOut.gain.value = 0.25;
-    mixIn.connect(comp); revIn.connect(conv); conv.connect(revOut); revOut.connect(comp); comp.connect(dest);
-    return { mixIn, revIn, revOut };
+    mixIn.connect(auto); revIn.connect(conv); conv.connect(revOut); revOut.connect(auto);
+    // letzte Sicherung: bis −2 dBFS völlig unverändert, darüber weich gerundet statt hart abgeschnitten
+    const pre = ctx.createGain(); pre.gain.value = 0.5;
+    const soft = ctx.createWaveShaper(); soft.curve = SOFT_CURVE; soft.oversample = '2x';
+    auto.connect(lim); lim.connect(trim); trim.connect(pre); pre.connect(soft); soft.connect(dest);
+    return { mixIn, revIn, revOut, auto };
+  }
+  // Gleich laut, egal wie viele Spuren: Summe wird mit 1/√n angeglichen (1 Spur ≈ +6 dB,
+  // 4 Spuren ≈ ±0, 12 Spuren ≈ −4 dB). Ergebnis ≈ −18 dBFS Effektivwert – natürlich, nicht dröhnend.
+  static headroom(tracks) {
+    const anySolo = tracks.some(t => t.solo);
+    const n = tracks.filter(t => !t.mute && (!anySolo || t.solo) && t.clips && t.clips.length).length;
+    return Math.min(2.1, Math.sqrt(4.5 / Math.max(1, n)));
   }
   setMaster(v) { if (this.graph) this.graph.mixIn.gain.value = v; }
   setReverb(v) { if (this.graph) this.graph.revOut.gain.value = v; }
@@ -205,6 +234,38 @@ export class Engine {
     job.res();
   }
 
+  // ---------- Klangaufbereitung (im Hintergrund, damit nichts ruckelt) ----------
+  enhance(data, sr, opt = {}, onProgress) {
+    if (!this.fxWorker && this.fxWorker !== false) {
+      const src = `const enhanceCore = ${enhanceCore.toString()};
+self.onmessage = e => {
+  const m = e.data;
+  try {
+    const r = enhanceCore(m.data, m.sr, Object.assign({}, m.opt, { onProgress: p => self.postMessage({ id: m.id, progress: p }) }));
+    self.postMessage({ id: m.id, data: r.data, stats: r.stats }, r.data ? [r.data.buffer] : []);
+  } catch (err) { self.postMessage({ id: m.id, error: String(err && err.message || err) }); }
+};`;
+      try {
+        this.fxWorker = new Worker(blobURL(src)); this.fxJobs = new Map();
+        this.fxWorker.onmessage = e => {
+          const m = e.data, j = this.fxJobs.get(m.id); if (!j) return;
+          if (m.progress != null) { if (j.onProgress) j.onProgress(m.progress); return; }
+          this.fxJobs.delete(m.id);
+          if (m.error) j.rej(new Error(m.error)); else j.res({ data: m.data, stats: m.stats });
+        };
+        this.fxWorker.onerror = () => { for (const j of this.fxJobs.values()) j.fallback(); this.fxJobs.clear(); this.fxWorker = false; };
+      } catch (e) { this.fxWorker = false; }
+    }
+    const local = () => new Promise(res => setTimeout(() => res(enhanceCore(data, sr, { ...opt, onProgress })), 30));
+    if (!this.fxWorker) return local();
+    return new Promise((res, rej) => {
+      const id = ++this.jobId, copy = data.slice();
+      this.fxJobs.set(id, { res, rej, onProgress, fallback: () => local().then(res, rej) });
+      this.fxWorker.postMessage({ id, data: copy, sr, opt }, [copy.buffer]);
+    });
+  }
+  analyze(data, sr, from = 0) { return enhanceCore(data, sr, { from, analyzeOnly: true }).stats; }
+
   // ---------- Mikrofon ----------
   async openMic(deviceId) {
     await this.ensure();
@@ -230,7 +291,7 @@ export class Engine {
         const c = new Float32Array(a.length);
         for (let i = 0; i < a.length; i++) c[i] = b ? (a[i] + b[i]) * 0.5 : a[i];
         if (cap.frame == null) cap.frame = Math.round(ev.playbackTime * ctx.sampleRate) - a.length;
-        cap.chunks.push(c);
+        cap.chunks.push(c); this.watchOver(cap, c);
       };
     }
     const sink = ctx.createGain(); sink.gain.value = 0;
@@ -241,7 +302,7 @@ export class Engine {
       const cap = this.cap, m = e.data;
       if (m.type === 'stopped') { if (this.capDone) this.capDone(); return; }
       if (!cap) return;
-      if (m.type === 'start') cap.frame = m.frame; else if (m.type === 'chunk') cap.chunks.push(m.data);
+      if (m.type === 'start') cap.frame = m.frame; else if (m.type === 'chunk') { cap.chunks.push(m.data); this.watchOver(cap, m.data); }
     };
     return this.mic;
   }
@@ -252,9 +313,15 @@ export class Engine {
     this.mic = null; this.wantFresh = true;
     audioSession('playback');
   }
+  // Übersteuerung beim Aufnehmen mitzählen (für die Warnung „Zu laut“)
+  watchOver(cap, c) {
+    let pk = 0; for (let i = 0; i < c.length; i++) { const v = c[i] < 0 ? -c[i] : c[i]; if (v > pk) pk = v; }
+    if (pk > cap.peak) cap.peak = pk;
+    if (pk >= 0.98) { cap.overN++; cap.overAt = performance.now(); }
+  }
   startCapture() {
     if (!this.mic) throw new Error('Kein Mikrofon');
-    this.cap = { chunks: [], frame: null };
+    this.cap = { chunks: [], frame: null, peak: 0, overN: 0, overAt: 0 };
     if (this.mic.kind === 'worklet') this.mic.node.port.postMessage('start');
   }
   async stopCapture() {
@@ -266,7 +333,7 @@ export class Engine {
     this.cap = null;
     const n = cap.chunks.reduce((s, c) => s + c.length, 0), data = new Float32Array(n);
     let o = 0; for (const c of cap.chunks) { data.set(c, o); o += c.length; }
-    return { data, frame: cap.frame == null ? 0 : cap.frame, sr: this.ctx.sampleRate };
+    return { data, frame: cap.frame == null ? 0 : cap.frame, sr: this.ctx.sampleRate, peak: cap.peak, overN: cap.overN };
   }
   level() {
     if (!this.mic) return 0;
@@ -321,6 +388,7 @@ export class Engine {
     const ctx = this.ctx; this.stop();
     const T0 = ctx.currentTime + 0.15 + (o.preroll || 0);
     this.T0 = T0; this.fromPos = o.fromPos; this.playing = true;
+    this.graph.auto.gain.value = Engine.headroom(o.tracks || []);
     const missing = this.scheduleTracks(ctx, this.graph, o.tracks || [], o.fromPos, T0, 1, true);
     this.events = (o.events || []).slice().sort((a, b) => a.t - b.t); this.evIdx = 0;
     this.timer = setInterval(() => this.pump(), 25); this.pump();
@@ -397,7 +465,7 @@ export class Engine {
     const sr = this.ctx.sampleRate, len = Math.max(1, Math.ceil((to - from + tail) * sr));
     for (const tr of tracks) for (const c of tr.clips) await this.whenReady(c.srcId, tr.shift);
     const oc = new OfflineAudioContext(2, len, sr);
-    const g = this.buildGraph(oc, oc.destination); g.mixIn.gain.value = master; g.revOut.gain.value = reverb;
+    const g = this.buildGraph(oc, oc.destination); g.mixIn.gain.value = master; g.revOut.gain.value = reverb; g.auto.gain.value = Engine.headroom(tracks);
     this.scheduleTracks(oc, g, tracks, from, 0, 1, false);
     return oc.startRendering();
   }

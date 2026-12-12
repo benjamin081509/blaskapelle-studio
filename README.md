@@ -37,6 +37,19 @@ Die App selbst kann nicht im Internet suchen und keine Aufnahmen (YouTube) anhö
 - Bluetooth: erst im System koppeln. Bluetooth-Mikrofone laufen meist im Headset-Modus (Mono, geringere Qualität, mehr Verzögerung).
 - Nach jedem Gerätewechsel im Studio **Latenz messen**, damit die Spuren genau übereinanderliegen.
 - Kopfhörer benutzen, sonst nimmt das Mikrofon die anderen Spuren mit auf.
+- **Bluetooth direkt am Handy klingt nach Telefon:** Laut Tests überträgt das Mic Mini dann nur mit etwa 16 kHz Abtastrate statt 48 kHz über den Empfänger – die Höhen fehlen. Für Musik den Empfänger nehmen. Die App erkennt diesen Telefonklang und weist darauf hin.
+- **Rauschunterdrückung am Sender ausschalten** (laut DJI-Anleitung: Ein-/Aus-Taste am Sender einmal kurz drücken). Sie ist für Sprache gemacht und verfälscht Instrumente.
+- **Verstärkung** am Empfänger-Rad (−12 bis +12 dB) bei lautem Spiel herunterdrehen.
+
+## Schöner Klang statt Übersteuern
+
+Ein Flügelhorn ist direkt vor dem Schalltrichter viel lauter, als ein Ansteck-Mikrofon für Sprache verträgt. Deshalb:
+
+- **Pegel prüfen** (Studio → Mikrofon & Ton): 6 Sekunden die lauteste Stelle spielen. Die App sagt, ob der Pegel passt, zu laut (übersteuert) oder zu leise ist und ob nur Telefonqualität ankommt – mit passenden Tipps.
+- **Warnung beim Aufnehmen:** Wird es zu laut, erscheint „Zu laut! Etwas mehr Abstand“. Die Pegelanzeige zeigt dB mit markiertem Zielbereich (grün = gut, rot = Grenze).
+- **Automatische Klangaufbereitung** jeder Aufnahme (abschaltbar unter „ändern“ → „Klang der Aufnahme“): Rumpeln weg, abgeschnittene (übersteuerte) Wellenspitzen werden nachgebildet, scharfe Präsenz und Zischeln sanft gemildert, Pausen etwas leiser, ein behutsamer Kompressor, Lautstärke auf etwa −18 dBFS angeglichen, ein Begrenzer fängt die Spitzen ab. Das **Original bleibt gespeichert**: Ausschnitt antippen → „Klang aufbereitet / Original“ zum Vergleichen. Dort lassen sich auch ältere oder importierte Aufnahmen aufbereiten.
+- **Wiedergabe und Mix:** Die Summe wird je nach Spurenzahl angeglichen (viele Spuren dröhnen nicht), ein sanfter Begrenzer und eine weiche letzte Sicherung verhindern hartes Übersteuern – auch im WAV-Export.
+- Was die App nicht reparieren kann: stark übersteuerte Aufnahmen, Telefonklang und die verfälschende Rauschunterdrückung. Am meisten bringt eine saubere Aufnahme.
 
 ## Aufnehmen
 
@@ -59,7 +72,7 @@ npm install
 npm run build      # erzeugt docs/ (wird von GitHub Pages ausgeliefert)
 ```
 
-Quellcode in `js/` (Musiklogik `music.js`, Arrangeur `arranger.js`, Notensatz `notation.js`, Audio `audio.js` + Worker, Speicher `store.js`, Erkennung `omr.js`, Übergabe-Link `share.js`, MusicXML `musicxml.js`, Einzählen `countin.js`, Oberfläche `main.js`), Gestaltung in `css/app.css`.
+Quellcode in `js/` (Musiklogik `music.js`, Arrangeur `arranger.js`, Notensatz `notation.js`, Audio `audio.js` + Worker, Speicher `store.js`, Erkennung `omr.js`, Übergabe-Link `share.js`, MusicXML `musicxml.js`, Einzählen `countin.js`, Klangaufbereitung `enhance.js` (läuft in einem Worker), Oberfläche `main.js`), Gestaltung in `css/app.css`.
 
 Die Zählwörter in `assets/count/` (eins bis sechs) sind mit der freien Sprachausgabe SVOX Pico (`pico2wave -l de-DE`) erzeugt und als kleine MP3s eingebettet.
 

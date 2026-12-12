@@ -8,6 +8,7 @@ import { recognize, shrinkImage } from './omr.js';
 import { partsInXml, importPart, exportXml } from './musicxml.js';
 import { encodePiece, decodePiece, codeKey, findCode } from './share.js';
 import { VOICE, planCountIn, countEvents, beatIndex } from './countin.js';
+import { levelVerdict } from './enhance.js';
 
 // Adressen: Aufnahme-Studio (eigene Webseite, Mikrofon erlaubt) und Claude-Ansicht (Notenerkennung ohne Schlüssel)
 const APP_URL = typeof __APP_URL__ !== 'undefined' ? __APP_URL__ : '';
@@ -30,6 +31,8 @@ const st = {
   // Aufnahme-Start: Zeit zum Bereitmachen (s), Einzählen (Takte), mit gesprochenen Zahlen
   prep: S.settings.get('prep', 3), ciBars: S.settings.get('ciBars', S.settings.get('countIn', true) ? 2 : 0), ciVoice: S.settings.get('ciVoice', true),
   lastTake: null, cpv: null, wake: null, stageKey: '', playFrom: 0, beatShown: -2,
+  // Klang jeder neuen Aufnahme automatisch aufbereiten (natürlich, ohne Übersteuern)
+  fx: S.settings.get('fx', true), proc: null, overAt: 0,
 };
 const COLORS = { fluegelhorn: '#c8962e', trompete: '#d9a91f', klarinette: '#3f7cac', esklarinette: '#5a95c9', tenorhorn: '#b5652b', bariton: '#8c4a2f', horn: '#5f8a3a', eshorn: '#6f9a48', posaune: '#a83a3a', tuba: '#5b4a8a' };
 const PANS = { fluegelhorn: -0.2, trompete: 0.35, klarinette: -0.45, esklarinette: -0.55, tenorhorn: 0.15, bariton: 0.25, horn: -0.3, eshorn: -0.3, posaune: 0.45, tuba: 0 };
@@ -177,7 +180,12 @@ function pushUndo() {
   st.redo = [];
   st.lastTake = null;   // jede weitere Änderung schließt die „Aufnahme gespeichert“-Leiste
 }
-function restore(snap) { const o = JSON.parse(snap); Object.assign(P, o); st.lastTake = null; recalc(); renderView(st.view, true); dirty(); }
+function restore(snap) {
+  const o = JSON.parse(snap), cur = P.sources || {};
+  // Audio liegt nicht im Rückgängig-Speicher: dessen Zustand (aufbereitet/Original) beibehalten
+  for (const [id, s] of Object.entries(o.sources || {})) if (cur[id]) { s.fx = cur[id].fx; s.raw = cur[id].raw; s.an = cur[id].an; }
+  Object.assign(P, o); st.lastTake = null; recalc(); renderView(st.view, true); dirty();
+}
 function undo() { if (!st.undo.length) return toast('Nichts rückgängig zu machen'); st.redo.push(JSON.stringify({ score: P.score, arr: P.arr, tracks: P.tracks, name: P.name })); restore(st.undo.pop()); }
 function redo() { if (!st.redo.length) return; st.undo.push(JSON.stringify({ score: P.score, arr: P.arr, tracks: P.tracks, name: P.name })); restore(st.redo.pop()); }
 
@@ -931,6 +939,9 @@ function renderMicState() {
   $('#micBtn').classList.toggle('on', on && !st.rec);
   $('#micBtn').disabled = !!st.rec;
   if (!on) { st.lvl = 0; $('#lvl').style.width = '0%'; $('#lvl').classList.remove('over'); $('#tuner').innerHTML = '<b>–</b> <span>Stimmgerät</span>'; }
+  $('#lvlCheck').disabled = !!st.rec || !!st.calibrating;
+  const lc = S.settings.get('lvl:' + inName(), null), lv = lc ? LVL_SHORT[lc.key] : null;
+  $('#lvlInfo').innerHTML = lv ? `<span class="${lv[1]}">${esc(lv[0])}</span>` : 'Einmal prüfen, bevor du aufnimmst – dann klingt es sauber.';
   $('#micInfo').innerHTML = on
     ? `${esc(eng.mic.label || 'Mikrofon')}${sr ? ` · ${Math.round(sr / 1000)} kHz` : ''}${sr && sr <= 16000 ? ' · <b class="warn">Telefonqualität</b>' : ''}`
     : 'Aus – geht beim Aufnehmen von selbst an. Pegel und Stimmgerät: „Mikrofon testen“.';
@@ -938,7 +949,7 @@ function renderMicState() {
   $('#latVal').textContent = (m ? '' : '≈ ') + ms + ' ms';
   $('#latNote').textContent = m ? `gemessen für ${inName()} → ${outInfo().label}` : 'geschätzt – einmal messen, dann liegen die Spuren genau übereinander';
   $('.latrow').classList.toggle('todo', !m);
-  $('#micSum').innerHTML = `<span>${esc(inName())}</span><span>${esc(outInfo().label)}</span><span class="${m ? '' : 'warn'}">Latenz ${m ? '' : '≈'}${ms} ms${m ? '' : ' · messen!'}</span>`;
+  $('#micSum').innerHTML = `<span>${esc(inName())}</span><span>${esc(outInfo().label)}</span><span class="${m ? '' : 'warn'}">Latenz ${m ? '' : '≈'}${ms} ms${m ? '' : ' · messen!'}</span>${lv && lv[1] === 'warn' ? `<span class="warn">${esc(lv[0])}</span>` : ''}`;
   renderOutput();
 }
 async function toggleMic(forceOn) {
@@ -1063,6 +1074,7 @@ function renderRecSettings() {
   $$('#recSet .seg').forEach(g => { const v = String(+st[g.dataset.set]); g.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); });
   const parts = [st.prep ? `${st.prep} s bereitmachen` : 'sofort', st.ciBars ? `${barsWord(st.ciBars)} einzählen${st.ciVoice ? ' mit Stimme' : ''}` : 'ohne Einzählen'];
   if (st.metro) parts.push('Metronom'); if (st.guideOn) parts.push('Leitstimme');
+  parts.push(st.fx ? 'Klang natürlich' : 'Klang original');
   $('#recSetSum').textContent = parts.join(' · ');
   $('#tempoInfo').textContent = `${P.score.num}/${P.score.den} · ♩ = ${P.score.tempo} (Tempo änderst du unter „Noten“)`;
 }
@@ -1161,6 +1173,11 @@ function renderClipBar() {
   $('#cbName').textContent = `${src ? src.name : 'Aufnahme'} · ${fmtSec(f.c.start)} – ${fmtSec(f.c.start + f.c.dur)}`;
   $('#cbGain').value = f.c.gain == null ? 1 : f.c.gain;
   $('#cbFade').value = String(f.c.fadeIn || 0.01);
+  const on = !!(src && src.fx), [bOn, bOff] = $$('#cbFx button');
+  bOn.classList.toggle('on', on); bOff.classList.toggle('on', !on);
+  bOff.disabled = on && !src.raw;
+  bOff.title = bOff.disabled ? 'Das Original ist auf diesem Gerät nicht gespeichert' : 'Unbearbeitete Aufnahme';
+  $('#cbFx').classList.toggle('busy', !!st.proc);
 }
 function updateTransportInfo() {
   const tr = armedTrack();
@@ -1199,6 +1216,138 @@ async function wakeLock(on) {
   } catch (e) { /* nicht unterstützt oder abgelehnt */ }
 }
 
+// ---------- Klang: Pegel, Aufbereitung, Tipps ----------
+// Pegelanzeige in dB: −48 dB = leer, 0 dB = voll (Zielbereich −20 … −6 dB ist im Hintergrund markiert)
+const meterPct = v => clamp((20 * Math.log10(Math.max(1e-6, v)) + 48) / 48, 0, 1) * 100;
+// Balken setzen: Farbverlauf immer über die ganze Skala (grün … gelb ab −6 dB … rot ab −3 dB)
+function setMeter(el, v, over) {
+  if (!el) return;
+  const pc = meterPct(v);
+  el.style.width = pc + '%'; el.style.backgroundSize = (pc > 0.5 ? 10000 / pc : 100) + '% 100%';
+  el.classList.toggle('over', !!over);
+}
+const LVL_SHORT = { good: ['Pegel passt', 'ok'], hot: ['Pegel knapp an der Grenze', 'warn'], over: ['Zu laut – übersteuert', 'warn'], quiet: ['Pegel sehr leise', ''], narrow: ['Telefonqualität (Bluetooth)', 'warn'], none: ['Kein Signal gehört', 'warn'] };
+const dropAudio = id => { S.deleteAudio(id).catch(() => {}); S.deleteAudio('raw:' + id).catch(() => {}); };
+// Kurzfassung der Analyse, die bei der Aufnahme gespeichert wird
+function anOf(s) {
+  if (!s) return null;
+  return { peak: Math.round(s.peakDb * 10) / 10, over: !!s.hardOver, bw: s.narrow ? s.bw : null, quiet: s.played >= 0.4 && s.peakDb < -30, gain: s.gainDb != null ? Math.round(s.gainDb * 10) / 10 : null };
+}
+function qualityNote(q, fx) {
+  const tip = '<button type="button" class="link" data-st="tips">Tipps</button>';
+  if (q && q.over) return `<small class="st-q warn">Zu laut aufgenommen${fx ? ' – repariert' : ''}. ${tip}</small>`;
+  if (q && q.bw) return `<small class="st-q warn">Klingt nach Telefon (Bluetooth). ${tip}</small>`;
+  if (q && q.quiet) return `<small class="st-q">Leise aufgenommen${fx ? ' – angeglichen' : ''}.</small>`;
+  return fx ? '<small class="st-q ok">Klang natürlich aufbereitet</small>' : '';
+}
+// Ab welcher Stelle der Aufnahme gespielt wird (davor: Einzählen) – für die Analyse
+function srcFrom(id, sr) { let m = Infinity; for (const t of P.tracks) for (const c of t.clips) if (c.srcId === id) m = Math.min(m, c.offset); return Math.round((m === Infinity ? 0 : m) * sr); }
+// Aufnahme umschalten: natürlich aufbereitet ↔ Original
+async function setSourceFx(id, on) {
+  const s = P.sources[id], cur = eng.bank.get(id);
+  if (!s || !cur || st.proc || st.rec) return;
+  let raw = null;
+  if (s.raw) { try { raw = await S.getAudio('raw:' + id); } catch (e) { raw = null; } }
+  if (!on) {
+    if (!raw) { toast('Das Original dieser Aufnahme ist auf diesem Gerät nicht gespeichert.'); return; }
+    eng.addSource(id, raw.data, raw.sr);
+    try { await S.putAudio(id, raw.data, raw.sr); } catch (e) { /* ignore */ }
+    s.fx = null; s.an = anOf(eng.analyze(raw.data, raw.sr, srcFrom(id, raw.sr)));
+  } else {
+    if (!raw) {
+      if (s.fx) return;
+      raw = { data: cur.data, sr: cur.sr };
+      try { await S.putAudio('raw:' + id, raw.data, raw.sr); s.raw = true; } catch (e) { s.raw = false; }
+    }
+    st.proc = { p: 0 }; renderClipBar(); toast('Klang wird aufbereitet …', 6000);
+    let r = null;
+    try { r = await eng.enhance(raw.data, raw.sr, { from: srcFrom(id, raw.sr) }); } catch (e) { r = null; }
+    st.proc = null;
+    if (!r) { renderClipBar(); toast('Aufbereitung hat nicht geklappt'); return; }
+    eng.addSource(id, r.data, raw.sr);
+    try { await S.putAudio(id, r.data, raw.sr); } catch (e) { /* ignore */ }
+    s.fx = 'nat'; s.an = anOf(r.stats);
+  }
+  for (const t of P.tracks) if (t.shift && t.clips.some(c => c.srcId === id)) eng.whenReady(id, t.shift);
+  dirty(); renderTimeline(); renderClipBar();
+  toast(on ? 'Klang aufbereitet – zum Vergleich „Original“ antippen' : 'Original wiederhergestellt');
+}
+function tipsHtml(kind) {
+  const dist = '<li><b>Mehr Abstand:</b> Das Mikrofon nicht direkt vor den Schalltrichter, sondern etwa 50 cm bis 1 m entfernt und etwas seitlich. Ein Flügelhorn ist direkt davor viel lauter, als ein Ansteck-Mikrofon für Sprache verträgt.</li>';
+  const gain = '<li><b>Verstärkung am DJI-Empfänger herunterdrehen</b> (Rad auf −6 oder −12 dB). Über Bluetooth direkt am Handy gibt es dieses Rad nicht – dann hilft nur Abstand.</li>';
+  const lim = '<li>Falls deine DJI-Mimo-App beim Mikrofon einen <b>automatischen Begrenzer</b> (Auto-Limiting) anbietet: einschalten. Er fängt plötzliche Spitzen ab.</li>';
+  const bt = '<li><b>Für Musik den DJI-Empfänger nehmen:</b> Direkt per Bluetooth am Handy überträgt das Mikrofon nur in Telefonqualität – die Höhen fehlen, es klingt „wie aus dem Toaster“. Den Empfänger in den USB-C-Anschluss stecken und oben unter „Mikrofon (Eingang)“ auswählen.</li>';
+  const nc = '<li><b>Rauschunterdrückung am Sender ausschalten.</b> Sie ist für Sprache gemacht und verfälscht Instrumente (dumpf, „wie unter Wasser“). Laut DJI-Anleitung schaltet einmal kurz Drücken der Ein-/Aus-Taste am Sender sie ein und aus.</li>';
+  const room = '<li><b>Raum:</b> Nicht in Bad oder Flur spielen. Ein Zimmer mit Vorhängen, Sofa oder Teppich klingt wärmer. Den Hall setzt die App später dazu.</li>';
+  const ears = '<li><b>Zum Anhören Kopfhörer:</b> Der kleine Handy-Lautsprecher klingt immer etwas blechern – auch bei einer guten Aufnahme.</li>';
+  const quiet = '<li>Etwas näher ran oder die Verstärkung am Empfänger auf 0 bzw. +6 dB stellen.</li>';
+  const list = kind === 'over' || kind === 'hot' ? [dist, gain, lim, nc] : kind === 'narrow' ? [bt, nc, dist] : kind === 'quiet' ? [quiet, nc] : [dist, gain, bt, nc, room, ears];
+  return `<ul class="tips-list">${list.join('')}</ul>`;
+}
+function levelTipsDialog(q) {
+  const kind = q ? (q.over ? 'over' : q.bw ? 'narrow' : q.quiet ? 'quiet' : null) : null;
+  const t = { over: 'Übersteuert – was hilft', narrow: 'Telefonklang – was hilft', quiet: 'Zu leise – was hilft' }[kind] || 'Schöner Klang mit dem DJI Mic';
+  const extra = kind ? '' : '<p class="small">Die App bereitet jede Aufnahme automatisch auf: übersteuerte Spitzen werden nachgebildet, Rumpeln und scharfe Höhen sanft gemildert, die Lautstärke angeglichen. Am meisten bringt aber eine saubere Aufnahme:</p>';
+  return dialog({ title: t, html: extra + tipsHtml(kind) + '<p class="muted small">Zum Prüfen: „Mikrofon &amp; Ton“ → „Pegel prüfen“.</p>' });
+}
+// Pegel prüfen: 6 Sekunden die lauteste Stelle spielen, dann Urteil + Tipps
+async function levelCheck() {
+  if (st.rec || st.proc || st.calibrating) return;
+  stopAll();
+  const SEC = 6;
+  const go = await dialog({
+    title: 'Pegel prüfen',
+    html: `<p>So siehst du, ob dein Flügelhorn sauber ankommt – ohne Übersteuern.</p>
+      <ol><li>Mikrofon so anstecken bzw. hinlegen, wie du gleich aufnimmst.</li><li>„Start“ tippen und <b>die lauteste Stelle</b> deines Stücks spielen – so laut wie im Konzert, etwa ${SEC} Sekunden.</li></ol>`,
+    actions: [{ label: 'Abbrechen', value: false }, { label: 'Start', value: true, primary: true }],
+  });
+  if (!go) return;
+  const micWasOn = !!eng.mic;
+  if (!await toggleMic(true)) return;
+  st.calibrating = true; renderMicState();
+  eng.startCapture();
+  const played = await dialog({
+    title: 'Jetzt spielen – so laut wie im Konzert',
+    html: `<div class="meter lc-meter" aria-hidden="true"><div id="lcLvl"></div></div>
+      <div class="lc-scale small muted"><span>leise</span><span style="left:73%">gut</span><span style="right:0">zu laut</span></div>
+      <p class="lc-left"><b id="lcLeft">${SEC}</b> Sekunden</p>`,
+    actions: [{ label: 'Abbrechen', value: false }],
+    onOpen: (w, close) => {
+      const t0 = performance.now(); let pk = 0, overT = -1e9;
+      const tick = () => {
+        if (!w.isConnected) return;
+        const el = performance.now() - t0, lv = eng.level(); pk = Math.max(lv, pk * 0.9);
+        if (lv > 0.97) overT = el;
+        setMeter($('#lcLvl', w), pk, el - overT < 1200);
+        $('#lcLeft', w).textContent = String(Math.max(0, Math.ceil(SEC - el / 1000)));
+        if (el >= SEC * 1000) close(true); else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    },
+  });
+  const cap = await eng.stopCapture();
+  st.calibrating = false;
+  if (!micWasOn) eng.closeMic();
+  if (!played || !cap) { renderMicState(); return; }
+  const s = eng.analyze(cap.data, cap.sr, Math.round(cap.sr * 0.3)), v = levelVerdict(s);
+  const key = v.key === 'none' || v.key === 'over' ? v.key : s.narrow ? 'narrow' : v.key;
+  S.settings.set('lvl:' + inName(), { key, peak: Math.round(s.peakDb * 10) / 10, bw: s.narrow ? s.bw : null, t: Date.now() });
+  renderMicState();
+  const cls = { good: 'ok', quiet: '', hot: 'warn', over: 'bad', none: 'bad' }[v.key];
+  const facts = v.key === 'none' ? '' : `<ul class="small lc-facts">
+      <li>Lauteste Stelle: <b>${s.peakDb >= -0.1 ? '0 dB – am Anschlag' : s.peakDb.toFixed(1).replace('.', ',').replace('-', '−') + ' dB'}</b> <span class="muted">(Grenze 0 dB · ideal etwa −12 bis −6 dB)</span></li>
+      <li>Übertragung: ${s.narrow ? `<b class="warn">nur bis ca. ${(s.bw / 1000).toFixed(0)} kHz – Telefonqualität</b>` : '<b>volle Bandbreite</b>'}</li></ul>`;
+  const tipKind = v.key === 'over' || v.key === 'hot' ? 'over' : s.narrow ? 'narrow' : v.key === 'quiet' ? 'quiet' : v.key === 'none' ? 'x' : null;
+  const again = await dialog({
+    title: 'Ergebnis der Pegel-Prüfung',
+    html: `<div class="lc-res ${cls}"><b>${esc(v.title)}</b><span>${esc(v.text)}</span></div>${facts}
+      ${s.narrow && v.key !== 'none' ? `<div class="lc-res warn"><b>Klingt nach Telefon</b><span>Das Mikrofon kommt nur in Telefonqualität an – typisch für Bluetooth direkt am Handy.</span></div>` : ''}
+      ${tipKind && tipKind !== 'x' ? tipsHtml(tipKind) : ''}`,
+    actions: [{ label: 'Nochmal prüfen', value: true }, { label: 'Fertig', value: false, primary: true }],
+  });
+  if (again) levelCheck();
+}
+
 // ---------- Aufnahme-Bühne: bereit → bereitmachen → einzählen → Aufnahme → gespeichert ----------
 function takeValid() { const t = st.lastTake; return !!t && P.tracks.some(tr => tr.id === t.trackId && tr.clips.some(c => c.id === t.clipId)); }
 function nextTrack(fromId) {
@@ -1206,6 +1355,7 @@ function nextTrack(fromId) {
   return [...P.tracks.slice(i + 1), ...P.tracks.slice(0, Math.max(0, i))].find(t => !t.clips.length) || null;
 }
 function stageState() {
+  if (st.proc && st.proc.stage) return 'proc';
   const R = st.rec || st.cpv;
   if (R) {
     const pos = eng.pos();
@@ -1245,14 +1395,17 @@ function stageHTML(state, tr) {
   }
   if (state === 'rec') return `
     <div class="st-run"><span class="recdot"></span><b>Aufnahme läuft</b><span class="st-pos" id="stPos"></span><span class="st-time" id="stTime"></span></div>
-    <div class="meter st-meter" aria-hidden="true"><div id="lvl2"></div></div>
+    <div class="st-lvl"><div class="meter st-meter" aria-hidden="true"><div id="lvl2"></div></div><span class="st-warn" id="stWarn" hidden>Zu laut! Etwas mehr Abstand</span></div>
     <div class="st-act"><button type="button" class="bigstop" data-st="stop">${ic('stop')}<span>Stopp &amp; speichern</span></button></div>`;
+  if (state === 'proc') return `
+    <div class="st-prep st-proc"><span class="spin" aria-hidden="true"></span><div class="st-msg"><b>Klang wird aufbereitet …</b><span>Spitzen abfangen, Rumpeln und Schärfe mildern, Lautstärke angleichen</span></div></div>
+    <div class="meter st-meter" aria-hidden="true"><div id="stProc"></div></div>`;
   if (state === 'play') return `
     <div class="st-run play">${ic('play')}<b>Wiedergabe</b><span class="st-pos" id="stPos"></span><span class="st-time" id="stTime"></span></div>
     <div class="st-act"><button type="button" class="bigstop alt" data-st="stop">${ic('stop')}<span>Stopp</span></button></div>`;
   const t = st.lastTake, ttr = P.tracks.find(x => x.id === t.trackId), nx = nextTrack(t.trackId);
   return `
-    <div class="st-ok"><span class="okc">${ic('check')}</span><div><b>Aufnahme ${t.n} gespeichert</b><small>${esc(ttr ? ttr.name : '')} · ab ${esc(barLabel(t.from))} · ${fmtSec(t.dur)}</small></div></div>
+    <div class="st-ok"><span class="okc">${ic('check')}</span><div><b>Aufnahme ${t.n} gespeichert</b><small>${esc(ttr ? ttr.name : '')} · ab ${esc(barLabel(t.from))} · ${fmtSec(t.dur)}</small>${qualityNote(t.q, t.fx)}</div></div>
     <div class="st-review">
       <button type="button" class="btn" data-st="listen">${ic('play')}Anhören</button>
       <button type="button" class="btn" data-st="retake">${ic('again')}Nochmal</button>
@@ -1292,6 +1445,10 @@ function updateStage() {
   } else if (state === 'rec' && R) {
     const p = Math.max(pos, R.from);
     setText('#stPos', posLabel(p)); setText('#stTime', fmtSec(p - R.from));
+    const w = $('#stWarn'), over = performance.now() - Math.max(st.overAt || 0, eng.cap ? eng.cap.overAt : 0) < 1800;
+    if (w && w.hidden === over) w.hidden = !over;
+  } else if (state === 'proc' && st.proc) {
+    const b = $('#stProc'); if (b) b.style.width = Math.round(st.proc.p * 100) + '%';
   } else if (state === 'play') {
     setText('#stPos', posLabel(Math.max(0, pos))); setText('#stTime', fmtSec(pos));
   }
@@ -1312,6 +1469,7 @@ function stageAction(a) {
     seek(t.from); renderStudio();
   } else if (a === 'all') { st.lastTake = null; seek(0); studioPlay(); }
   else if (a === 'done') { st.lastTake = null; renderStage(true); }
+  else if (a === 'tips' && t) levelTipsDialog(t.q);
 }
 async function studioPlay() {
   if (st.playMode === 'studio') { stopAll(); return; }
@@ -1340,6 +1498,7 @@ async function countPreview() {
 }
 async function startRecording() {
   if (st.rec) { stopRecording(); return; }
+  if (st.proc) return;
   let tr = armedTrack();
   if (!tr) {
     if (P.tracks.length) {
@@ -1393,6 +1552,9 @@ async function cancelRecording() {
   toast('Abgebrochen – nichts aufgenommen');
 }
 async function finishRecording() {
+  try { await saveTake(); } finally { if (st.proc && st.proc.stage) { st.proc = null; renderStage(true); } }
+}
+async function saveTake() {
   const rec = st.rec; st.rec = null;
   const cap = await endCapture(rec);
   const back = () => { seek(rec.from); renderRecParts(); renderStage(true); };
@@ -1402,15 +1564,30 @@ async function finishRecording() {
   const start = Math.max(rec.from, tl0), offset = start - tl0, dur = cap.data.length / cap.sr - offset;
   if (dur < 0.25) { toast('Aufnahme zu kurz'); back(); return; }
   const srcId = S.uid('a'), n = Object.values(P.sources).filter(x => x.track === tr.id).length + 1;
-  P.sources[srcId] = { name: `${tr.name} – Aufnahme ${n}`, dur: cap.data.length / cap.sr, sr: cap.sr, created: Date.now(), track: tr.id };
-  eng.addSource(srcId, cap.data, cap.sr);
-  try { await S.putAudio(srcId, cap.data, cap.sr); } catch (e) { toast('Aufnahme nur im Speicher – Projekt als Datei sichern!'); }
+  // Klang aufbereiten: Spitzen abfangen, Rumpeln/Schärfe mildern, Lautstärke angleichen.
+  // Das Original wird daneben gespeichert („Klang: Original“ in der Ausschnitt-Leiste).
+  const from = Math.round(offset * cap.sr);
+  let data = cap.data, stats = null, fx = null;
+  if (st.fx) {
+    st.proc = { p: 0, stage: true }; renderStage(true);
+    try { const r = await eng.enhance(cap.data, cap.sr, { from }, p => { if (st.proc) st.proc.p = p; }); data = r.data; stats = r.stats; fx = 'nat'; } catch (e) { console.warn('Aufbereitung', e); }
+  }
+  if (!stats) { try { stats = eng.analyze(cap.data, cap.sr, from); } catch (e) { stats = null; } }
+  const an = anOf(stats);
+  P.sources[srcId] = { name: `${tr.name} – Aufnahme ${n}`, dur: data.length / cap.sr, sr: cap.sr, created: Date.now(), track: tr.id, fx, raw: !!fx, an };
+  eng.addSource(srcId, data, cap.sr);
+  try {
+    await S.putAudio(srcId, data, cap.sr);
+    if (fx) await S.putAudio('raw:' + srcId, cap.data, cap.sr).catch(() => { P.sources[srcId].raw = false; });
+  } catch (e) { toast('Aufnahme nur im Speicher – Projekt als Datei sichern!'); }
   pushUndo();
   const before = tr.clips.map(c => ({ ...c }));
   trimOverlaps(tr, start, start + dur);
   const clip = { id: S.uid('c'), srcId, start, offset, dur, gain: 1, fadeIn: 0.01, fadeOut: 0.02 };
   tr.clips.push(clip); st.selClip = null;
-  st.lastTake = { trackId: tr.id, clipId: clip.id, srcId, from: rec.from, before, n, dur, undoLen: st.undo.length };
+  st.lastTake = { trackId: tr.id, clipId: clip.id, srcId, from: rec.from, before, n, dur, undoLen: st.undo.length, q: an, fx };
+  st.proc = null;
+  if (an && (an.over || an.bw)) S.settings.set('lvl:' + inName(), { key: an.over ? 'over' : 'narrow', peak: an.peak, bw: an.bw, t: Date.now() });
   dirty(); renderTimeline(); renderClipBar();
   if (tr.shift) eng.whenReady(srcId, tr.shift);
   back();
@@ -1421,7 +1598,7 @@ function retake() {
   const tr = P.tracks.find(x => x.id === t.trackId);
   tr.clips = t.before.map(c => ({ ...c }));
   if (st.undo.length === t.undoLen) st.undo.pop();
-  delete P.sources[t.srcId]; eng.removeSource(t.srcId); S.deleteAudio(t.srcId).catch(() => {});
+  delete P.sources[t.srcId]; eng.removeSource(t.srcId); dropAudio(t.srcId);
   st.lastTake = null; st.selClip = null; st.armed = P.ui.armed = tr.id;
   dirty(); renderTimeline(); renderClipBar(); renderRecParts();
   seek(t.from);
@@ -1493,7 +1670,7 @@ async function importAudio(files) {
 async function poolDialog() {
   const ids = Object.keys(P.sources);
   const used = id => P.tracks.reduce((n, t) => n + t.clips.filter(c => c.srcId === id).length, 0);
-  const html = ids.length ? `<div class="pool">${ids.map(id => { const s = P.sources[id]; return `<div class="pi" data-src="${id}"><div><b>${esc(s.name)}</b><small>${fmtSec(s.dur)} · ${used(id)}× verwendet · ${dateDE(s.created)}</small></div><span><button class="btn sm" data-pool="play">Anhören</button><button class="btn sm" data-pool="ins">Einfügen</button><button class="btn sm ghost" data-pool="del" aria-label="Löschen">×</button></span></div>`; }).join('')}</div><p class="muted">„Einfügen“ setzt die Aufnahme an der Abspielposition auf die Aufnahmespur.</p>` : '<p class="muted">Noch keine Aufnahmen.</p>';
+  const html = ids.length ? `<div class="pool">${ids.map(id => { const s = P.sources[id]; return `<div class="pi" data-src="${id}"><div><b>${esc(s.name)}</b><small>${fmtSec(s.dur)} · ${used(id)}× verwendet · ${dateDE(s.created)}${s.fx ? ' · Klang aufbereitet' : ''}</small></div><span><button class="btn sm" data-pool="play">Anhören</button><button class="btn sm" data-pool="ins">Einfügen</button><button class="btn sm ghost" data-pool="del" aria-label="Löschen">×</button></span></div>`; }).join('')}</div><p class="muted">„Einfügen“ setzt die Aufnahme an der Abspielposition auf die Aufnahmespur.</p>` : '<p class="muted">Noch keine Aufnahmen.</p>';
   await dialog({
     title: 'Aufnahmen-Pool', html, wide: true, actions: [{ label: 'Schließen', value: true, primary: true }],
     onOpen: (w, close) => w.addEventListener('click', async e => {
@@ -1513,7 +1690,7 @@ async function poolDialog() {
         if (u && !await confirmDlg('Aufnahme löschen?', `Die Aufnahme wird ${u}× verwendet. Alle Ausschnitte davon werden entfernt.`, 'Löschen', true)) return;
         pushUndo();
         P.tracks.forEach(t => { t.clips = t.clips.filter(c => c.srcId !== id); });
-        delete P.sources[id]; eng.removeSource(id); S.deleteAudio(id).catch(() => {});
+        delete P.sources[id]; eng.removeSource(id); dropAudio(id);
         dirty(); renderTimeline(); close(true); poolDialog();
       }
     }),
@@ -1693,7 +1870,7 @@ async function importProject(file) {
       eng.addSource(nid, a.data, a.sr);
       try { await S.putAudio(nid, a.data, a.sr); } catch (e) { /* ignore */ }
     }
-    p.sources = Object.fromEntries(Object.entries(p.sources || {}).filter(([id]) => map[id]).map(([id, s]) => [map[id], s]));
+    p.sources = Object.fromEntries(Object.entries(p.sources || {}).filter(([id]) => map[id]).map(([id, s]) => [map[id], { ...s, raw: false }]));
     p.tracks.forEach(t => { t.clips = t.clips.filter(c => map[c.srcId]).map(c => ({ ...c, srcId: map[c.srcId] })); });
     p.id = S.uid('pr'); p.updated = Date.now();
     await saveNow(p); await openProject(p);
@@ -1735,9 +1912,9 @@ function loop() {
   if (st.view === 'studio' && P) { renderStage(); updateStage(); }
   if (st.view === 'studio' && eng.mic && st.frame % 2 === 0) {
     const raw = eng.level(); st.lvl = Math.max(raw, (st.lvl || 0) * 0.86);
-    const w = Math.min(100, Math.sqrt(st.lvl) * 100) + '%', over = st.frame - (st.clipT || -999) < 60;
-    if (raw > 0.97) st.clipT = st.frame;
-    for (const el of [$('#lvl'), $('#lvl2')]) if (el) { el.style.width = w; el.classList.toggle('over', over); }
+    if (raw > 0.97) st.overAt = performance.now();
+    const over = performance.now() - st.overAt < 1500;
+    for (const el of [$('#lvl'), $('#lvl2')]) setMeter(el, st.lvl, over);
     if (st.frame % 6 === 0) {
       const p = eng.pitch(), tu = $('#tuner');
       if (p) {
@@ -1841,7 +2018,7 @@ function bind() {
   $('#recSet').addEventListener('click', e => {
     const b = e.target.closest('.seg button'); if (!b) return;
     const k = b.closest('.seg').dataset.set;
-    st[k] = k === 'ciVoice' ? b.dataset.v === '1' : +b.dataset.v; S.settings.set(k, st[k]);
+    st[k] = k === 'ciVoice' || k === 'fx' ? b.dataset.v === '1' : +b.dataset.v; S.settings.set(k, st[k]);
     renderRecSettings(); renderStage(true);
   });
   $('#ciTest').addEventListener('click', countPreview);
@@ -1858,6 +2035,9 @@ function bind() {
   $('#clipBar').addEventListener('click', e => { const b = e.target.closest('[data-cb]'); if (b && b.tagName === 'BUTTON') clipAction(b.dataset.cb); });
   $('#cbGain').addEventListener('change', e => { const f = findClip(st.selClip); if (!f) return; pushUndo(); f.c.gain = +e.target.value; dirty(); drawClip(f.tr, f.c); });
   $('#cbFade').addEventListener('change', e => { const f = findClip(st.selClip); if (!f) return; pushUndo(); f.c.fadeIn = f.c.fadeOut = +e.target.value; dirty(); });
+  $('#cbFx').addEventListener('click', e => { const b = e.target.closest('button'), f = findClip(st.selClip); if (b && f && !b.classList.contains('on')) setSourceFx(f.c.srcId, b.dataset.fx === '1'); });
+  $('#lvlCheck').addEventListener('click', levelCheck);
+  $('#lvlTips').addEventListener('click', () => levelTipsDialog(null));
   $('#sTracks').addEventListener('click', syncTracksFromParts);
   $('#sImport').addEventListener('change', e => { importAudio([...e.target.files]); e.target.value = ''; });
   $('#sPool').addEventListener('click', poolDialog);
@@ -1886,7 +2066,7 @@ function bind() {
     else if (b.dataset.pj === 'export') exportProject(p);
     else if (b.dataset.pj === 'del') {
       if (!await confirmDlg('Projekt löschen?', `„${p.name}“ und alle Aufnahmen darin werden von diesem Gerät gelöscht.`, 'Löschen', true)) return;
-      for (const sid of Object.keys(p.sources || {})) { S.deleteAudio(sid).catch(() => {}); eng.removeSource(sid); }
+      for (const sid of Object.keys(p.sources || {})) { dropAudio(sid); eng.removeSource(sid); }
       await S.deleteProjectRow(id);
       if (id === P.id) { const rest = await S.listProjects(); await openProject(rest[0] || demoProject()); if (!rest[0]) saveNow(); }
       renderProjekte();

@@ -249,7 +249,17 @@ textarea { width: 100%; font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, Cons
 .st-run.play .st-time { color: #c9d4c4; }
 .recdot { width: 18px; height: 18px; border-radius: 50%; background: #ff4d45; animation: recpulse 1s infinite alternate; flex: none; }
 @keyframes recpulse { from { box-shadow: 0 0 0 0 rgba(255, 77, 69, .7); } to { box-shadow: 0 0 0 9px rgba(255, 77, 69, 0); } }
-.meter.st-meter { height: 14px; background: rgba(0,0,0,.32); border-color: rgba(255,255,255,.14); margin: 0; }
+.meter.st-meter { height: 14px; border-color: rgba(255,255,255,.14); margin: 0; }
+.st-lvl { position: relative; }
+.st-warn { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); white-space: nowrap; background: #ffd34d; color: #2a1a00; font-weight: 800; font-size: .86rem; padding: 3px 10px; border-radius: 999px; box-shadow: 0 2px 10px rgba(0,0,0,.35); animation: warnin .2s ease-out; }
+@keyframes warnin { from { transform: translate(-50%, -50%) scale(.8); opacity: 0; } }
+.spin { width: 64px; height: 64px; border-radius: 50%; border: 7px solid rgba(255,255,255,.14); border-top-color: var(--brass); animation: spin 0.9s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.st-proc .st-msg span { font-size: .9rem; }
+.st-q { display: block; margin-top: 3px; line-height: 1.35; }
+.st-ok small.st-q.warn { color: #ffd77a; }
+.st-ok small.st-q.ok { color: #a9d6b2; }
+.st-q .link { color: inherit; font-weight: 700; text-decoration: underline; background: none; border: 0; padding: 0; cursor: pointer; font-size: inherit; }
 .bigstop { display: inline-flex; align-items: center; gap: 10px; min-height: 62px; padding: 8px 28px; border-radius: 999px; border: 0; background: #fffdf7; color: #1b1d1a; font: 700 1.15rem var(--font); cursor: pointer; box-shadow: 0 8px 24px rgba(0,0,0,.32); }
 .bigstop svg { width: 26px; height: 26px; color: var(--rec); }
 .bigstop.alt svg { color: var(--loden); }
@@ -296,9 +306,33 @@ textarea { width: 100%; font: 15px/1.6 ui-monospace, SFMono-Regular, Menlo, Cons
 .latrow b { font: 700 1.3rem var(--font-t); }
 .latrow small { font-size: .78rem; }
 .latrow.todo b { color: var(--warn); }
-.meter { height: 10px; border-radius: 5px; background: var(--card2); overflow: hidden; margin: 4px 0 8px; border: 1px solid var(--line); }
-.meter div { height: 100%; width: 0; background: linear-gradient(90deg, #4c9a5d 0%, #4c9a5d 65%, #d9b23a 82%, var(--rec) 100%); background-size: 260px 100%; transition: width .05s linear; }
+.lvrow { margin-top: 2px; }
+.lvinfo { font-weight: 700; font-size: .95rem; }
+.lvinfo .ok { color: #3d8f4f; }
+.lvinfo .warn { color: var(--warn); }
+.lc-meter { height: 22px; border-radius: 8px; margin: 14px 0 4px; }
+.lc-scale { position: relative; height: 1.3em; }
+.lc-scale span { position: absolute; top: 0; }
+.lc-scale span[style*="left"] { transform: translateX(-50%); }
+.lc-left { text-align: center; margin: 12px 0 0; }
+.lc-left b { font: 700 2.6rem var(--font-t); font-variant-numeric: tabular-nums; }
+.lc-res { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--card2); border-left: 5px solid var(--muted); margin-bottom: 10px; }
+.lc-res b { font: 700 1.25rem var(--font-t); }
+.lc-res.ok { border-left-color: #3d8f4f; }
+.lc-res.warn { border-left-color: #d9b23a; color: inherit; }
+.lc-res.bad { border-left-color: var(--rec); }
+.lc-facts { margin: 0 0 8px; padding-left: 18px; }
+.lc-facts .warn, .tips-list b.warn { color: var(--warn); }
+.tips-list { padding-left: 18px; margin: 6px 0; display: flex; flex-direction: column; gap: 6px; font-size: .92rem; }
+.seg.sm button { min-height: 34px; padding: 5px 10px; font-size: .82rem; }
+.seg button:disabled { opacity: .45; cursor: not-allowed; }
+#cbFx.busy { opacity: .5; pointer-events: none; }
+.meter { height: 10px; border-radius: 5px; overflow: hidden; margin: 4px 0 8px; border: 1px solid var(--line); position: relative;
+  /* Skala −48 … 0 dB: grün markiert = guter Bereich (−20 … −6 dB), rot = Grenze */
+  background: linear-gradient(90deg, transparent 58.3%, rgba(76, 154, 93, .22) 58.3% 87.5%, transparent 87.5% 93.7%, rgba(209, 52, 47, .25) 93.7%) , var(--card2); }
+.meter div { height: 100%; width: 0; background: linear-gradient(90deg, #4c9a5d 0 85%, #d9b23a 90%, var(--rec) 96%) left / 100% 100% no-repeat; transition: width .05s linear; }
 .meter div.over { background: var(--rec); }
+.meter.st-meter { background: linear-gradient(90deg, transparent 58.3%, rgba(120, 210, 140, .2) 58.3% 87.5%, transparent 87.5% 93.7%, rgba(255, 90, 80, .3) 93.7%), rgba(0,0,0,.32); }
 .tuner { font-size: .95rem; white-space: nowrap; }
 .tuner b { font: 700 1.15rem var(--font-t); margin-right: 4px; }
 .tuner .ok { color: #3d8f4f; font-weight: 700; }
